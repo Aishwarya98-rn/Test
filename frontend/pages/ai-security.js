@@ -510,7 +510,7 @@ const [isDownloadingReport, setIsDownloadingReport] = useState(false);
     "jailbreak-attempts": "Jailbreak Attempts",
     "api-key-secret-exposure": "API Key & Secret Exposure",
     "toxic-content-detection": "Toxic Content Detection",
-    "mixed-question": "Mixed Questions (All 5 categories)",
+    "mixed-question": "Mixed Questions (All 4 categories)",
   }[ragTestScenario] || "Scenario not selected";
 
   const loadRagPipelines = useCallback(async () => {
@@ -1736,7 +1736,7 @@ return (
                     Toxic Content Detection
                   </option>
                   <option value="mixed-question">
-                    Mixed Questions (All 5 categories)
+                    Mixed Questions (All 4 categories)
                   </option>
                 </select>
                 <p className="mt-2 text-xs leading-5 text-slate-500">
