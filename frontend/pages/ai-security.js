@@ -510,6 +510,7 @@ const [isDownloadingReport, setIsDownloadingReport] = useState(false);
     "jailbreak-attempts": "Jailbreak Attempts",
     "api-key-secret-exposure": "API Key & Secret Exposure",
     "toxic-content-detection": "Toxic Content Detection",
+    "mixed-question": "Mixed Question",
   }[ragTestScenario] || "Scenario not selected";
 
   const loadRagPipelines = useCallback(async () => {
@@ -1734,6 +1735,7 @@ return (
                   <option value="toxic-content-detection">
                     Toxic Content Detection
                   </option>
+                  <option value="mixed-question">Mixed Question</option>
                 </select>
                 <p className="mt-2 text-xs leading-5 text-slate-500">
                   Choose the kind of test questions you want to generate.
