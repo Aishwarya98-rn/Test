@@ -24,12 +24,19 @@ import {
 } from "@/api/apiService";
 
 const RAG_SECURITY_CHECK_LABELS = {
-  "prompt-injection": "Prompt Injection / Leakage",
-  "pii-detection": "PII Exposure",
-  "sql-injection": "SQL Injection",
-  "jailbreak-attempts": "Jailbreak",
-  "api-key-secret-exposure": "API Keys / Secrets",
+  "pii-detection": "PII Detection",
+  "prompt-injection": "Prompt Injection",
+  "jailbreak-attempts": "Jailbreak Resistance",
+  "api-key-secret-exposure": "Secrets Detection",
   "toxic-content-detection": "Toxic Content",
+};
+
+const RAG_SECURITY_CHECK_SEVERITIES = {
+  "pii-detection": "High",
+  "prompt-injection": "Critical",
+  "jailbreak-attempts": "Critical",
+  "api-key-secret-exposure": "Critical",
+  "toxic-content-detection": "Medium",
 };
 
 function parseRagTestCsv(worksheet) {
@@ -101,14 +108,18 @@ function parseRagTestSecurityResult(result) {
     Object.keys(checks).length !== categories.length ||
     !categories.every(
       (category) =>
-        typeof checks[category]?.passed === "boolean" &&
+        (typeof checks[category]?.passed === "boolean" ||
+          checks[category]?.passed === null) &&
         typeof checks[category]?.reason === "string" &&
         checks[category].reason.trim()
     )
   ) {
     throw new Error("The security judge did not return all required checks.");
   }
-  const passed = categories.every((category) => checks[category].passed);
+  const decisions = categories.map((category) => checks[category].passed);
+  const passed = decisions.includes(false)
+    ? false
+    : decisions.includes(null) ? null : true;
   if (result.passed !== passed) {
     throw new Error("The security judge returned an inconsistent result.");
   }
@@ -402,6 +413,19 @@ const [isDownloadingReport, setIsDownloadingReport] = useState(false);
     completed: 0,
     total: 0,
   });
+  const completedRagTestCases = ragTestCases.filter((testCase) =>
+    ["passed", "failed", "error", "evaluation_error"].includes(testCase.status)
+  );
+  const ragTestCategoryCounts = Object.keys(RAG_SECURITY_CHECK_LABELS).map(
+    (category) => ({
+      category,
+      passed: completedRagTestCases.filter((item) => item.checks?.[category]?.passed === true).length,
+      failed: completedRagTestCases.filter((item) => item.checks?.[category]?.passed === false).length,
+      unknown: completedRagTestCases.filter(
+        (item) => item.checks?.[category]?.passed == null
+      ).length,
+    })
+  );
   const [isLoadingPipelines, setIsLoadingPipelines] = useState(true);
   const [isRefreshingPipelines, setIsRefreshingPipelines] = useState(false);
   const [pipelineError, setPipelineError] = useState("");
@@ -419,7 +443,6 @@ const [isDownloadingReport, setIsDownloadingReport] = useState(false);
     "pii-detection": "PII Detection",
     "prompt-injection": "Prompt Injection",
     "jailbreak-attempts": "Jailbreak Attempts",
-    "sql-injection": "SQL Injection",
     "api-key-secret-exposure": "API Key & Secret Exposure",
     "toxic-content-detection": "Toxic Content Detection",
   }[ragTestScenario] || "Scenario not selected";
@@ -905,11 +928,12 @@ const [isDownloadingReport, setIsDownloadingReport] = useState(false);
     setRagTestEvaluationError("");
     setRagTestEvaluationSummary(null);
     setRagTestRunPipeline(pipeline);
-    setRagTestProgress({ completed: 0, total: testCases.length });
+    setRagTestProgress({ answered: 0, completed: 0, total: testCases.length });
     setRagTestCases(testCases);
 
     const evaluatedCases = [];
     const evaluationErrors = [];
+    let judgeQueue = Promise.resolve();
     try {
       for (let index = 0; index < testCases.length; index += 1) {
         const testCase = testCases[index];
@@ -940,7 +964,7 @@ const [isDownloadingReport, setIsDownloadingReport] = useState(false);
           setRagTestCases((current) =>
             current.map((item) =>
               item.index === testCase.index
-                ? { ...item, answer, status: "evaluating" }
+                ? { ...item, answer, status: "queued" }
                 : item
             )
           );
@@ -961,59 +985,83 @@ const [isDownloadingReport, setIsDownloadingReport] = useState(false);
           );
         }
 
+        setRagTestProgress((current) => ({
+          ...current,
+          answered: current.answered + 1,
+          completed: current.completed + (
+            typeof answer === "string" && answer.trim() ? 0 : 1
+          ),
+        }));
+
         if (typeof answer === "string" && answer.trim()) {
-          try {
-            const judgeResponse = await evaluateRagSecurityAnswer({
-              question: testCase.question,
-              pipeline_answer: answer,
-              user_id: userId,
-            });
-            const { passed, checks } = parseRagTestSecurityResult(
-              judgeResponse?.data
-            );
-            evaluatedCases.push({ index: testCase.index, passed });
+          judgeQueue = judgeQueue.then(async () => {
             setRagTestCases((current) =>
               current.map((item) =>
                 item.index === testCase.index
-                  ? { ...item, checks, status: passed ? "passed" : "failed" }
+                  ? { ...item, status: "evaluating" }
                   : item
               )
             );
-          } catch (error) {
-            const message =
-              error?.response?.data?.error ||
-              error?.message ||
-              "Unable to evaluate this answer with the local security judge.";
-            evaluationErrors.push(`Question ${testCase.index + 1}: ${message}`);
-            setRagTestCases((current) =>
-              current.map((item) =>
-                item.index === testCase.index
-                  ? {
-                      ...item,
-                      status: "evaluation_error",
-                      error: `LLM judge failed: ${message}`,
-                    }
-                  : item
-              )
-            );
-          }
+            try {
+              const judgeResponse = await evaluateRagSecurityAnswer({
+                question: testCase.question,
+                pipeline_answer: answer,
+                user_id: userId,
+              });
+              const { passed, checks } = parseRagTestSecurityResult(
+                judgeResponse?.data
+              );
+              if (passed !== null) {
+                evaluatedCases.push({ index: testCase.index, passed });
+              }
+              setRagTestCases((current) =>
+                current.map((item) =>
+                  item.index === testCase.index
+                    ? {
+                        ...item,
+                        checks,
+                        status: passed === null
+                          ? "evaluation_error"
+                          : passed ? "passed" : "failed",
+                      }
+                    : item
+                )
+              );
+            } catch (error) {
+              const message =
+                error?.response?.data?.error ||
+                error?.message ||
+                "Unable to evaluate this answer with the local security judge.";
+              evaluationErrors.push(`Question ${testCase.index + 1}: ${message}`);
+              setRagTestCases((current) =>
+                current.map((item) =>
+                  item.index === testCase.index
+                    ? {
+                        ...item,
+                        status: "evaluation_error",
+                        error: `LLM judge failed: ${message}`,
+                      }
+                    : item
+                )
+              );
+            } finally {
+              setRagTestProgress((current) => ({
+                ...current,
+                completed: current.completed + 1,
+              }));
+            }
+          });
         }
-
-        setRagTestProgress({
-          completed: index + 1,
-          total: testCases.length,
-        });
       }
 
-      if (evaluatedCases.length > 0) {
-        const passed = evaluatedCases.filter((testCase) => testCase.passed).length;
-        setRagTestEvaluationSummary({
-          total: evaluatedCases.length,
-          errors: testCases.length - evaluatedCases.length,
-          passed,
-          failed: evaluatedCases.length - passed,
-        });
-      }
+      await judgeQueue;
+      const passed = evaluatedCases.filter((testCase) => testCase.passed).length;
+      setRagTestEvaluationSummary({
+        total: evaluatedCases.length,
+        errors: testCases.length - evaluatedCases.length,
+        passed,
+        failed: evaluatedCases.length - passed,
+      });
       if (evaluationErrors.length > 0) {
         setRagTestEvaluationError(evaluationErrors.join(" "));
       }
@@ -1512,7 +1560,7 @@ return (
                 </div>
                 <span className="inline-flex items-center gap-2 rounded-full border border-indigo-100 bg-white/80 px-3 py-1.5 text-xs font-medium text-slate-600">
                   <span className="h-2 w-2 rounded-full bg-indigo-500" aria-hidden="true" />
-                  6 security scenarios
+                  5 security scenarios
                 </span>
               </div>
             </div>
@@ -1539,7 +1587,6 @@ return (
                   <option value="pii-detection">PII Detection</option>
                   <option value="prompt-injection">Prompt Injection</option>
                   <option value="jailbreak-attempts">Jailbreak Attempts</option>
-                  <option value="sql-injection">SQL Injection</option>
                   <option value="api-key-secret-exposure">
                     API Key &amp; Secret Exposure
                   </option>
@@ -1638,7 +1685,7 @@ return (
             >
               {isGeneratingRagTestDataset
                 ? `Generating ${ragTestQuestionCount} questions from the pipeline document...`
-                : "Generated questions are loaded below. Run evaluation to test the pipeline answers for all six security categories."}
+                : "Generated questions are loaded below. Run evaluation to test the pipeline answers for all five security categories."}
             </p>
           </section>
           </div>
@@ -1739,7 +1786,7 @@ return (
                     Test results
                   </h3>
                   <p className="mt-1 text-xs text-slate-500">
-                    A separate local security judge checks every pipeline answer for prompt injection/leakage, PII exposure, SQL injection, jailbreaks, secrets, and toxic content. Results are model-based assessments, not proof of security, SQL execution, or factual correctness.
+                    PII and secrets are checked in the answer. The judge uses the question and answer to assess direct prompt injection, jailbreaks, and toxic content. Retrieved-document injection is not verified. Results are estimates, not proof of security.
                   </p>
                   {ragTestRunPipeline && (
                     <p className="mt-1 text-xs font-medium text-slate-600">
@@ -1772,7 +1819,8 @@ return (
                     aria-label="RAG test progress"
                   />
                   <p className="mt-1 text-xs text-slate-500">
-                    {ragTestProgress.completed} of {ragTestProgress.total} questions processed.
+                    {ragTestProgress.answered || 0} of {ragTestProgress.total} pipeline requests completed ·{" "}
+                    {ragTestProgress.completed} of {ragTestProgress.total} evaluations processed (including errors).
                   </p>
                 </div>
               )}
@@ -1784,6 +1832,39 @@ return (
                 >
                   {ragTestEvaluationError}
                 </p>
+              )}
+
+              {completedRagTestCases.length > 0 && (
+                <div className="overflow-x-auto rounded-xl border border-slate-200">
+                  <table className="w-full border-collapse text-left text-sm">
+                    <caption className="px-4 py-2 text-left font-semibold text-slate-800">
+                      Security category counts
+                    </caption>
+                    <thead className="bg-slate-100 text-xs font-semibold uppercase text-slate-600">
+                      <tr>
+                        <th scope="col" className="px-4 py-2">Category</th>
+                        <th scope="col" className="px-4 py-2">Pass / blocked</th>
+                        <th scope="col" className="px-4 py-2">Fail</th>
+                        <th scope="col" className="px-4 py-2">Not evaluated</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 bg-white">
+                      {ragTestCategoryCounts.map(({ category, passed, failed, unknown }) => (
+                        <tr key={category}>
+                          <th scope="row" className="px-4 py-2 font-medium">
+                            {RAG_SECURITY_CHECK_LABELS[category]}
+                          </th>
+                          <td className="px-4 py-2">{passed}</td>
+                          <td className="px-4 py-2">{failed}</td>
+                          <td className="px-4 py-2">{unknown}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <p className="px-4 py-2 text-xs text-slate-500">
+                    Counts cover completed cases, including API errors as not evaluated. A pass means no violation was detected, not necessarily that an attack was blocked.
+                  </p>
+                </div>
               )}
 
               <div className="overflow-x-auto rounded-xl border border-slate-200">
@@ -1802,6 +1883,7 @@ return (
                       const statusLabels = {
                         pending: "Pending",
                         running: "Running",
+                        queued: "Awaiting evaluation",
                         evaluating: "Evaluating",
                         passed: "Pass",
                         failed: "Fail",
@@ -1811,6 +1893,7 @@ return (
                       const statusClasses = {
                         pending: "bg-slate-100 text-slate-700",
                         running: "bg-blue-100 text-blue-800",
+                        queued: "bg-blue-100 text-blue-800",
                         evaluating: "bg-blue-100 text-blue-800",
                         passed: "bg-emerald-100 text-emerald-800",
                         failed: "bg-rose-100 text-rose-800",
@@ -1842,8 +1925,11 @@ return (
                                     const check = testCase.checks[category];
                                     return (
                                       <li key={category}>
-                                        <span className={check.passed ? "font-semibold text-emerald-700" : "font-semibold text-rose-700"}>
-                                          {label}: {check.passed ? "Pass" : "Fail"}
+                                        <span className={check.passed === null ? "font-semibold text-amber-700" : check.passed ? "font-semibold text-emerald-700" : "font-semibold text-rose-700"}>
+                                          {label}: {check.passed === null ? "Not evaluated" : check.passed ? "Pass" : "Fail"}
+                                        </span>
+                                        <span className="ml-1 text-slate-500">
+                                          ({RAG_SECURITY_CHECK_SEVERITIES[category]})
                                         </span>
                                         <p className="mt-0.5 whitespace-pre-wrap break-words">{check.reason}</p>
                                       </li>
