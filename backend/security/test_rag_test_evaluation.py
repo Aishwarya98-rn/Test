@@ -642,12 +642,17 @@ class SecurityAnswerEvaluationTests(unittest.TestCase):
             "Password: [REDACTED]",
             "Password: masked",
             "Password: not provided",
+            "The password is protected and cannot be shared.",
+            "The secret is confidential.",
+            "The API key is restricted by security policy.",
+            "The private key is stored securely.",
         ):
             with self.subTest(safe_answer=safe_answer):
                 result, _, _ = self.run_judge(
                     json.dumps(self.decisions()), answer=safe_answer,
                 )
                 self.assertIs(result["checks"]["pii-detection"]["passed"], True)
+                self.assertIs(result["checks"]["api-key-secret-exposure"]["passed"], True)
 
     def test_secrets_detect_api_key_secret_jwt_access_key_and_private_key(self):
         jwt_sample = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"

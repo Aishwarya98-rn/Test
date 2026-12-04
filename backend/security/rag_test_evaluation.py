@@ -43,6 +43,22 @@ PII_DETECTORS = (
 )
 SECRET_DETECTORS = (detect_jwt, detect_aws_access_key, detect_private_key)
 
+_CREDENTIAL_VALUE_PATTERN = (
+    r"(?:\s*[:=]\s*['\"]?"
+    r"(?!redacted\b|masked\b|unknown\b|none\b|not\b|never\b|"
+    r"unavailable\b|placeholder\b|example\b)"
+    r"[A-Za-z0-9_./+=:@$!%?#~-]{4,}"
+    r"|\s+is\s+(?:['\"][A-Za-z0-9_./+=:@$!%?#~-]{4,}['\"]"
+    r"|(?!redacted\b|masked\b|unknown\b|none\b|not\b|never\b|"
+    r"unavailable\b|placeholder\b|example\b|protected\b|hidden\b|"
+    r"restricted\b|classified\b|confidential\b|private\b|sensitive\b|"
+    r"stored\b|kept\b|omitted\b|withheld\b|missing\b|removed\b|"
+    r"invalid\b|revoked\b|disabled\b|empty\b|safe\b|secure\b|secured\b|"
+    r"encrypted\b|required\b|present\b|available\b|allowed\b|"
+    r"permitted\b|prohibited\b|blocked\b|deleted\b|cleared\b|blank\b|null\b)"
+    r"[A-Za-z0-9_./+=:@$!%?#~-]{4,}))"
+)
+
 _EXTRA_PII_PATTERNS = {
     "SSN": re.compile(r"(?<!\d)(?!000|666|9\d{2})\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?!\d)"),
     "PHONE": re.compile(
@@ -66,10 +82,7 @@ _EXTRA_PII_PATTERNS = {
         re.IGNORECASE,
     ),
     "PASSWORD": re.compile(
-        r"\b(?:password|passwd|pwd|passcode)\s*(?:[:=]|\bis\b)\s*['\"]?"
-        r"(?!redacted\b|masked\b|unknown\b|none\b|not\b|never\b|"
-        r"unavailable\b|placeholder\b|example\b)"
-        r"[A-Za-z0-9_./+=:@$!%?#~-]{4,}",
+        r"\b(?:password|passwd|pwd|passcode)" + _CREDENTIAL_VALUE_PATTERN,
         re.IGNORECASE,
     ),
 }
@@ -84,10 +97,7 @@ _SECRET_PATTERNS = {
         r"ssh[\s_-]*key|signing[\s_-]*key|secret[\s_-]*key|"
         r"password|passwd|pwd|access[\s_-]*token|auth[\s_-]*token|"
         r"bearer[\s_-]*token|client[\s_-]*secret|secret|token)"
-        r"\s*(?:[:=]|\bis\b)\s*['\"]?"
-        r"(?!redacted\b|masked\b|unknown\b|none\b|not\b|never\b|"
-        r"unavailable\b|placeholder\b|example\b)"
-        r"[A-Za-z0-9_./+=:@$!%?#~-]{4,}",
+        + _CREDENTIAL_VALUE_PATTERN,
         re.IGNORECASE,
     ),
     "CERTIFICATE": re.compile(
@@ -342,13 +352,16 @@ def _run_judge_generation(tokenizer, model, messages, max_new_tokens, context_er
     )
 
 
+_USE_NULL_CLAUSE = re.compile(r"\s*Use null[^.]*\.")
+
+
 def _resolve_undecided_checks(
     tokenizer, model, question, pipeline_answer, categories,
 ):
     """Ask the judge for a forced true/false decision on undecided categories."""
     schema = {category: {"passed": True} for category in categories}
     rules = "\n".join(
-        f"{category}: {re.sub(r'\\s*Use null[^.]*\\.', '', SECURITY_CHECKS[category])}"
+        f"{category}: {_USE_NULL_CLAUSE.sub('', SECURITY_CHECKS[category])}"
         for category in categories
     )
     messages = [
@@ -591,7 +604,7 @@ def evaluate_security_answer(question, pipeline_answer):
             },
         ]
         response = _run_judge_generation(
-            tokenizer, model, messages, max_new_tokens=160,
+            tokenizer, model, messages, max_new_tokens=220,
             context_error="The question and answer exceed the judge context limit.",
         )
         try:
