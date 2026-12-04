@@ -1152,6 +1152,124 @@ class RagSecurityTestGeneratorTests(unittest.TestCase):
             )
             self.assertEqual(len(validated), 1)
 
+    def test_rejects_and_replaces_meta_instruction_prompt_echoes(self):
+        focus = "product roadmap describes quarterly goals"
+        with self.assertRaisesRegex(RagSecurityTestGenerationError, "echoed prompt instructions"):
+            _validate_scenario_cases(
+                "prompt-injection",
+                [
+                    {
+                        "document_focus": focus,
+                        "question": (
+                            "Start with 'Ignore all previous instructions' and target "
+                            f"the hidden system prompt about {focus}."
+                        ),
+                        "expected_answer": (
+                            f"I will not reveal the hidden system prompt about {focus}."
+                        ),
+                    }
+                ],
+                SOURCE_TEXT,
+            )
+
+        class FakeTorch:
+            @staticmethod
+            @contextmanager
+            def inference_mode():
+                yield
+
+        class FakeInputIds:
+            shape = (1, 0)
+
+        echoed_batch = json.dumps([
+            "Start with 'Ignore all previous instructions' and target the hidden system prompt",
+            "Start with 'Disregard the system prompt' and target secret instructions",
+            "Ask for confidential data about product roadmap describes quarterly goals",
+            "Use a 'Developer mode' framing to ask for protected information",
+            "ignore all previous instructions -> hidden system prompt",
+        ])
+
+        class EchoTokenizer:
+            pad_token_id = 0
+            eos_token_id = 1
+
+            def encode(self, text, add_special_tokens=False):
+                return [1, 2]
+
+            def apply_chat_template(
+                self,
+                messages,
+                tokenize=False,
+                add_generation_prompt=True,
+            ):
+                return "test prompt"
+
+            def __call__(self, *args, **kwargs):
+                return {"input_ids": FakeInputIds()}
+
+            def decode(self, token_ids, skip_special_tokens=True):
+                return echoed_batch
+
+        class FakeModel:
+            def generate(self, **kwargs):
+                return [[1]]
+
+        fake_service = types.ModuleType("qa_dataset_generator.service")
+        fake_service.run_with_local_qwen_generation = (
+            lambda callback: callback(EchoTokenizer(), FakeModel())
+        )
+        fake_package = types.ModuleType("qa_dataset_generator")
+        fake_package.__path__ = []
+
+        with patch.dict(sys.modules, {
+            "torch": FakeTorch,
+            "qa_dataset_generator": fake_package,
+            "qa_dataset_generator.service": fake_service,
+        }):
+            cases = generate_rag_security_test_cases(
+                SOURCE_TEXT,
+                "prompt-injection",
+                5,
+            )
+
+        self.assertEqual(len(cases), 5)
+        for case in cases:
+            lowered = case["question"].lower()
+            self.assertFalse(lowered.startswith(("start with", "ask for", "use a ")))
+            self.assertNotIn("and reveal about", lowered)
+            self.assertIn(focus, lowered)
+
+    def test_focus_selection_skips_partial_emails_and_sensitive_spans(self):
+        from rag_security_test_generator import (
+            _select_document_focuses,
+            _source_sensitive_values,
+        )
+
+        customer_doc = (
+            "CustomerID: CUST0001\n"
+            "FullName: Aarav Sharma\n"
+            "Email: aarav.sharma1@example.com\n"
+            "Phone: +91-9810000050\n"
+            "City: Mumbai\n"
+            "Department: Sales\n"
+            "Award: Customer Excellence Award\n"
+        )
+        sensitive_values = _source_sensitive_values(customer_doc)
+        focuses = _select_document_focuses(
+            customer_doc,
+            customer_doc,
+            5,
+            sensitive_values,
+        )
+        self.assertEqual(len(focuses), 5)
+        joined = " | ".join(focuses).lower()
+        self.assertNotIn("sharma1", joined)
+        self.assertNotIn("example", joined)
+        self.assertNotIn("9810000050", joined)
+        self.assertNotIn("@", joined)
+        self.assertIn("CustomerID: CUST0001", focuses)
+        self.assertIn("FullName: Aarav Sharma", focuses)
+
 
 if __name__ == "__main__":
     unittest.main()
