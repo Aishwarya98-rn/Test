@@ -38,7 +38,6 @@ from security.rag_observability import (
     VALID_TIME_RANGES,
     analyze_rag_fleet_rows,
     analyze_rag_query_rows,
-    collect_rag_flagged_queries_report,
     normalize_rag_query,
 )
 from security.security_report import generate_security_report
@@ -436,7 +435,6 @@ def log_audit(api_endpoint, http_method, user_id, client_ip, status_code):
         "/rag-security-tests/evaluate": "EXECUTE",
         "/rag-security/analyze": "READ",
         "/rag-security/analyze-fleet": "READ",
-        "/rag-security/flagged-report": "READ",
         "/finetune_document": "EXECUTE",
         "/finetuning": "EXECUTE",
         "/get_baseline": "READ",
@@ -4639,182 +4637,205 @@ def rag_pipeline(user_id):
                 "stage": "role_classification"
             }), 500
 
-    db = rag_vectorstore(
-        vectordb,
-        vector_collection_name,
-        embeddings,
-        texts
+    # KORTEX_RAG_CREATION_SHARED_LOCK_V3
+    import psycopg2
+    _rag_lock_conn = psycopg2.connect(
+        dbname="ragdb",
+        user="postgres",
+        password="welcome",
+        host="localhost",
+        port=5432
     )
+    _rag_lock_conn.autocommit = False
+    try:
+        with _rag_lock_conn.cursor() as lock_cursor:
+            lock_cursor.execute(
+                "SELECT pg_advisory_xact_lock("
+                "hashtext('kortex_rag_collection:' || %s))",
+                (str(vector_collection_name),)
+            )
+        db = rag_vectorstore(
+            vectordb,
+            vector_collection_name,
+            embeddings,
+            texts
+        )
 
-    session, cluster = connect_cluster()
+        session, cluster = connect_cluster()
 
-    # Cross-user prompts can be used only by Admin.
-    if prompt_owner_id != userid:
-        admin_check = has_permission(userid,"Admin Access","read")
+        # Cross-user prompts can be used only by Admin.
+        if prompt_owner_id != userid:
+            admin_check = has_permission(userid,"Admin Access","read")
 
-        if not admin_check[0]:
+            if not admin_check[0]:
+                session.shutdown()
+                cluster.shutdown()
+
+                return jsonify({
+                    "error": (
+                        "Only Admin users can use prompts "
+                        "owned by other users"
+                    )
+                }), 403
+
+        query1 = """
+            SELECT * FROM prompts
+            WHERE user_id=?
+            AND user_adm=?
+            AND prompt_template_name=?;
+        """
+
+        prepared_statement = session.prepare(query1)
+
+        prompt_row = session.execute(
+            prepared_statement,
+            (
+                prompt_owner_id,
+                prompt_user_adm,
+                prompt_file
+            )
+        ).one()
+
+        if prompt_row is None:
+            session.shutdown()
+            cluster.shutdown()
+
+            return jsonify({
+                "error": "Prompt template not found"
+            }), 404
+
+        if prompt_row.status != "Approved":
             session.shutdown()
             cluster.shutdown()
 
             return jsonify({
                 "error": (
-                    "Only Admin users can use prompts "
-                    "owned by other users"
-                )
+                    "Only approved prompt templates "
+                    "can be used in a RAG pipeline"
+                ),
+                "status": prompt_row.status
             }), 403
 
-    query1 = """
-        SELECT * FROM prompts
-        WHERE user_id=?
-        AND user_adm=?
-        AND prompt_template_name=?;
-    """
+        if not prompt_row.prompt:
+            session.shutdown()
+            cluster.shutdown()
 
-    prepared_statement = session.prepare(query1)
+            return jsonify({
+                "error": "Approved prompt has no content"
+            }), 422
 
-    prompt_row = session.execute(
-        prepared_statement,
-        (
-            prompt_owner_id,
-            prompt_user_adm,
-            prompt_file
-        )
-    ).one()
+        filecontent = prompt_row.prompt
 
-    if prompt_row is None:
         session.shutdown()
         cluster.shutdown()
 
-        return jsonify({
-            "error": "Prompt template not found"
-        }), 404
+        prompt = prompt_read(filecontent)
 
-    if prompt_row.status != "Approved":
-        session.shutdown()
-        cluster.shutdown()
+        llm=llm_selection(llmodel,model_name,llm_apitoken)
+        session, cluster = connect_cluster()
 
-        return jsonify({
-            "error": (
-                "Only approved prompt templates "
-                "can be used in a RAG pipeline"
-            ),
-            "status": prompt_row.status
-        }), 403
-
-    if not prompt_row.prompt:
-        session.shutdown()
-        cluster.shutdown()
-
-        return jsonify({
-            "error": "Approved prompt has no content"
-        }), 422
-
-    filecontent = prompt_row.prompt
-
-    session.shutdown()
-    cluster.shutdown()
-
-    prompt = prompt_read(filecontent)
-
-    llm=llm_selection(llmodel,model_name,llm_apitoken)
-    session, cluster = connect_cluster()
-
-    try:
-        metadata_saved = save_rag_detail(
-            session,
-            cluster,
-            prompt_file,
-            chunksize,
-            chunkoverlap,
-            embedder_model,
-            similarityfunction,
-            normalizeembeddings,
-            embedder_model_name,
-            embedder_api_key,
-            vectordb,
-            pipelinename,
-            llmodel,
-            model_name,
-            llm_apitoken,
-            userid,
-            filepath,
-            prompt_owner_id,
-            prompt_user_adm
-        )
-
-        if metadata_saved is not True:
-            raise RuntimeError(
-                "RAG pipeline metadata was not saved."
-            )
-
-        # Save optional pipeline information.
         try:
-            uploaded_files = _pipeline_info_files(filepath)
-
-            info_statement = session.prepare("""
-                INSERT INTO rag_pipeline_info (
-                    userid,
-                    pipelinename,
-                    created_on,
-                    uploaded_files
-                ) VALUES (?, ?, ?, ?)
-            """)
-
-            session.execute(
-                info_statement,
-                (
-                    float(userid),
-                    str(pipelinename),
-                    datetime.utcnow(),
-                    uploaded_files
-                )
-            )
-
-            print(
-                "Pipeline information metadata saved:",
+            metadata_saved = save_rag_detail(
+                session,
+                cluster,
+                prompt_file,
+                chunksize,
+                chunkoverlap,
+                embedder_model,
+                similarityfunction,
+                normalizeembeddings,
+                embedder_model_name,
+                embedder_api_key,
+                vectordb,
                 pipelinename,
-                flush=True
+                llmodel,
+                model_name,
+                llm_apitoken,
+                userid,
+                filepath,
+                prompt_owner_id,
+                prompt_user_adm
             )
 
-        except Exception:
-            error_logger.exception(
-                "Optional pipeline metadata persistence failed"
-            )
-        if role_aware_enabled:
-            from role_rag.pipeline_integration import (
-                save_role_aware_config,
-            )
-
-            role_session = None
-            role_cluster = None
-
-            try:
-                role_session, role_cluster = connect_cluster()
-
-                save_role_aware_config(
-                    session=role_session,
-                    user_id=userid,
-                    pipeline_name=pipelinename,
-                    collection_name=vector_collection_name,
+            if metadata_saved is not True:
+                raise RuntimeError(
+                    "RAG pipeline metadata was not saved."
                 )
 
-            finally:
-                if role_session is not None:
-                    role_session.shutdown()
-                if role_cluster is not None:
-                    role_cluster.shutdown()
-    except Exception:
-        traceback.print_exc()
+            # Save optional pipeline information.
+            try:
+                uploaded_files = _pipeline_info_files(filepath)
 
-        return jsonify({
-            "error": (
-                "The document was indexed, but the RAG "
-                "pipeline configuration could not be saved. "
-                "Please retry with a new pipeline name or "
-                "contact the administrator."
-            ),
-            "stage": "metadata_persistence"
-        }), 500
+                info_statement = session.prepare("""
+                    INSERT INTO rag_pipeline_info (
+                        userid,
+                        pipelinename,
+                        created_on,
+                        uploaded_files
+                    ) VALUES (?, ?, ?, ?)
+                """)
+
+                session.execute(
+                    info_statement,
+                    (
+                        float(userid),
+                        str(pipelinename),
+                        datetime.utcnow(),
+                        uploaded_files
+                    )
+                )
+
+                print(
+                    "Pipeline information metadata saved:",
+                    pipelinename,
+                    flush=True
+                )
+
+            except Exception:
+                error_logger.exception(
+                    "Optional pipeline metadata persistence failed"
+                )
+            if role_aware_enabled:
+                from role_rag.pipeline_integration import (
+                    save_role_aware_config,
+                )
+
+                role_session = None
+                role_cluster = None
+
+                try:
+                    role_session, role_cluster = connect_cluster()
+
+                    save_role_aware_config(
+                        session=role_session,
+                        user_id=userid,
+                        pipeline_name=pipelinename,
+                        collection_name=vector_collection_name,
+                    )
+
+                finally:
+                    if role_session is not None:
+                        role_session.shutdown()
+                    if role_cluster is not None:
+                        role_cluster.shutdown()
+        except Exception:
+            traceback.print_exc()
+
+            return jsonify({
+                "error": (
+                    "The document was indexed, but the RAG "
+                    "pipeline configuration could not be saved. "
+                    "Please retry with a new pipeline name or "
+                    "contact the administrator."
+                ),
+                "stage": "metadata_persistence"
+            }), 500
+
+    finally:
+        try:
+            _rag_lock_conn.rollback()
+        finally:
+            _rag_lock_conn.close()
 
     prompt1 = """<|im_start|>system
     You are a grounded question-answering assistant.
@@ -5171,6 +5192,518 @@ def generate_followup_candidates(
         skip_special_tokens=True,
     ).strip()
 
+
+
+# KORTEX_RAG_STARTER_QUESTIONS_V1
+# Independent of the existing RAG Chat and follow-up endpoints.
+
+from rag_starter_questions_core import (
+    parse_starter_questions,
+    validate_starter_questions,
+    build_starter_prompt,
+)
+
+import threading as _starter_threading
+
+_starter_lock = _starter_threading.RLock()
+
+
+def _generate_rag_starter_questions(context):
+    """Generate four grounded questions with the existing local Qwen."""
+
+    tokenizer, model = get_followup_model_runtime()
+
+    prompt = build_starter_prompt(context)
+
+    messages = [{
+        "role": "user",
+        "content": prompt,
+    }]
+
+    if hasattr(tokenizer, "apply_chat_template"):
+        formatted = tokenizer.apply_chat_template(
+            messages,
+            tokenize=False,
+            add_generation_prompt=True,
+        )
+    else:
+        formatted = prompt
+
+    inputs = tokenizer(
+        formatted,
+        return_tensors="pt",
+        truncation=True,
+        max_length=1536,
+    )
+
+    device = next(model.parameters()).device
+
+    inputs = {
+        key: value.to(device)
+        for key, value in inputs.items()
+    }
+
+    input_length = inputs["input_ids"].size(1)
+
+    with _followup_generation_lock:
+        with torch.inference_mode():
+            generated = model.generate(
+                **inputs,
+                max_new_tokens=256,
+                do_sample=False,
+                repetition_penalty=1.08,
+                pad_token_id=tokenizer.eos_token_id,
+            )
+
+    raw = tokenizer.decode(
+        generated[0][input_length:],
+        skip_special_tokens=True,
+    ).strip()
+
+    return parse_starter_questions(raw)
+
+
+@app.route("/ragchat/starter-questions", methods=["POST"])
+@permission_required([
+    ("Model Optimization", "read"),
+    ("Model Optimization", "write"),
+    ("Model Optimization", "execute"),
+    ("Admin Access", "read"),
+    ("Admin Access", "write"),
+    ("Admin Access", "execute"),
+])
+def ragchat_starter_questions(user_id):
+    session = None
+    cluster = None
+
+    try:
+        authenticated_id, auth_error = authenticate_rag_user(
+            user_id
+        )
+
+        if auth_error is not None:
+            return auth_error
+
+        data = request.get_json(silent=True)
+
+        if not isinstance(data, dict):
+            return jsonify({
+                "error": "Invalid request body"
+            }), 400
+
+        name = data.get("pipeline_name")
+
+        if not isinstance(name, str) or not name.strip():
+            return jsonify({
+                "error": "Pipeline name required"
+            }), 400
+
+        name = name.strip()
+
+        try:
+            owner_id = resolve_authorized_pipeline_owner(
+                authenticated_id,
+                data.get("pipeline_owner_id"),
+            )
+        except PermissionError as error:
+            return jsonify({"error": str(error)}), 403
+        except ValueError as error:
+            return jsonify({"error": str(error)}), 400
+
+        result = connect_cluster()
+
+        if result is None:
+            return jsonify({
+                "error": "Cassandra unavailable"
+            }), 503
+
+        session, cluster = result
+
+        # Verify pipeline existence before reading cached content.
+        pipeline = session.execute(
+            session.prepare("""
+                SELECT *
+                FROM rag_function_details
+                WHERE userid=? AND pipelinename=?
+            """),
+            (float(owner_id), name),
+        ).one()
+
+        if pipeline is None:
+            return jsonify({
+                "error": "Pipeline not found"
+            }), 404
+
+        # Keep the separate Role-Aware RAG feature unchanged.
+        # Do not share role-restricted questions through
+        # the owner-and-name-only cache.
+        if getattr(pipeline, "role_aware_enabled", False) is True:
+            return jsonify({
+                "error": (
+                    "Starter questions are not enabled "
+                    "for role-aware pipelines."
+                )
+            }), 422
+
+        # KORTEX_STARTER_CACHE_IDENTITY_V1
+        cache_key = (float(owner_id), name)
+
+        creation_row = session.execute(
+            session.prepare("""
+                SELECT created_on
+                FROM rag_pipeline_info
+                WHERE userid=? AND pipelinename=?
+            """),
+            cache_key,
+        ).one()
+
+        pipeline_created_on = (
+            creation_row.created_on
+            if creation_row is not None
+            else None
+        )
+
+        # KORTEX_STARTER_HISTORICAL_TIMESTAMP_V1
+        # Older pipelines may not have rag_pipeline_info.created_on.
+        # Use the existing Cassandra file_path write timestamp
+        # as a fallback pipeline identity.
+        if pipeline_created_on is None:
+            timestamp_row = session.execute(
+                session.prepare("""
+                    SELECT WRITETIME(file_path) AS created_timestamp
+                    FROM rag_function_details
+                    WHERE userid=? AND pipelinename=?
+                """),
+                cache_key,
+            ).one()
+
+            timestamp_value = (
+                timestamp_row.created_timestamp
+                if timestamp_row is not None
+                else None
+            )
+
+            if timestamp_value is not None:
+                from datetime import timezone
+
+                pipeline_created_on = datetime.fromtimestamp(
+                    timestamp_value / 1000000,
+                    tz=timezone.utc,
+                )
+
+        # KORTEX_STARTER_TIMESTAMP_PRECISION_V1
+        # Cassandra timestamp stores milliseconds, not microseconds.
+        # Normalize before comparing or persisting cache identity.
+        if pipeline_created_on is not None:
+            pipeline_created_on = pipeline_created_on.replace(
+                microsecond=(
+                    pipeline_created_on.microsecond // 1000
+                ) * 1000
+            )
+        # END KORTEX_STARTER_TIMESTAMP_PRECISION_V1
+
+        cacheable = pipeline_created_on is not None
+        # END KORTEX_STARTER_HISTORICAL_TIMESTAMP_V1
+
+
+        cache_select = session.prepare("""
+            SELECT questions, pipeline_created_on
+            FROM rag_pipeline_starter_questions
+            WHERE userid=? AND pipelinename=?
+        """)
+
+        def get_cache_row():
+            return session.execute(
+                cache_select,
+                cache_key,
+            ).one()
+
+        def read_cache():
+            if not cacheable:
+                return []
+
+            row = get_cache_row()
+
+            if row is None:
+                return []
+
+            # KORTEX_STARTER_TIMEZONE_FIX_V1
+            # Cassandra returns timezone-naive UTC timestamps.
+            # Normalize both values before comparison.
+            from datetime import timezone
+
+            stored_time = row.pipeline_created_on
+            current_time = pipeline_created_on
+
+            if stored_time is None or current_time is None:
+                return []
+
+            if stored_time.tzinfo is None:
+                stored_time = stored_time.replace(
+                    tzinfo=timezone.utc
+                )
+            else:
+                stored_time = stored_time.astimezone(
+                    timezone.utc
+                )
+
+            if current_time.tzinfo is None:
+                current_time = current_time.replace(
+                    tzinfo=timezone.utc
+                )
+            else:
+                current_time = current_time.astimezone(
+                    timezone.utc
+                )
+
+            if stored_time != current_time:
+                return []
+            # END KORTEX_STARTER_TIMEZONE_FIX_V1
+
+            return validate_starter_questions(
+                row.questions
+            )
+
+        cached = read_cache()
+
+        if cached:
+            return jsonify({
+                "questions": cached,
+                "cached": True,
+                "count": 4,
+            }), 200
+
+        # Prevent duplicate generation inside this process.
+        # Cassandra remains the shared cache across processes.
+        with _starter_lock:
+            cached = read_cache()
+
+            if cached:
+                return jsonify({
+                    "questions": cached,
+                    "cached": True,
+                    "count": 4,
+                }), 200
+
+            from role_rag.pipeline_integration import (
+                resolve_pipeline_role_config,
+            )
+
+            role_config = resolve_pipeline_role_config(
+                pipeline,
+                authenticated_id,
+            )
+
+            if role_config["enabled"]:
+                return jsonify({
+                    "error": "Role-aware pipeline not supported"
+                }), 422
+
+            if str(pipeline.vectordb).strip().lower() != "pgvector":
+                return jsonify({
+                    "error": "Unsupported vector database"
+                }), 422
+
+            embeddings = text_embeder(
+                pipeline.embedder_model,
+                pipeline.similarityfunction,
+                pipeline.normalizeembeddings,
+                pipeline.embedder_model_name,
+                pipeline.embedder_api_key,
+            )
+
+            if embeddings is None:
+                return jsonify({
+                    "error": "Embedding model unavailable"
+                }), 422
+
+            vectorstore = chat_vector(
+                pipeline.vectordb,
+                role_config["collection_name"],
+                embeddings,
+            )
+
+            if vectorstore is None:
+                return jsonify({
+                    "error": "Pipeline vector collection unavailable"
+                }), 503
+
+            # Multiple searches improve coverage compared with
+            # retrieving only chunks matching one generic question.
+            search_prompts = [
+                "Overview of the main topics and information",
+                "Important entities, categories and characteristics",
+                "Comparisons, relationships and key findings",
+            ]
+
+            documents = []
+            seen = set()
+
+            for search_text in search_prompts:
+                results = vectorstore.similarity_search(
+                    search_text,
+                    k=3,
+                )
+
+                for document in results:
+                    content = str(
+                        getattr(document, "page_content", "")
+                        or ""
+                    ).strip()
+
+                    if not content:
+                        continue
+
+                    fingerprint = content.casefold()
+
+                    if fingerprint in seen:
+                        continue
+
+                    seen.add(fingerprint)
+                    documents.append(document)
+
+                    if len(documents) >= 6:
+                        break
+
+                if len(documents) >= 6:
+                    break
+
+            if not documents:
+                return jsonify({
+                    "questions": [],
+                    "cached": False,
+                    "count": 0,
+                    "status": "insufficient_context",
+                }), 200
+
+            context = compact_context(
+                documents,
+                max_documents=6,
+                per_document=450,
+                total_limit=2400,
+            )
+
+            if not context.strip():
+                return jsonify({
+                    "questions": [],
+                    "cached": False,
+                    "count": 0,
+                    "status": "insufficient_context",
+                }), 200
+
+            questions = _generate_rag_starter_questions(
+                context
+            )
+
+            if len(questions) != 4:
+                return jsonify({
+                    "questions": [],
+                    "cached": False,
+                    "count": 0,
+                    "status": "generation_incomplete",
+                }), 200
+
+            # Recheck before saving in case another worker
+            # has already populated the shared Cassandra cache.
+            cached = read_cache()
+
+            if cached:
+                return jsonify({
+                    "questions": cached,
+                    "cached": True,
+                    "count": 4,
+                }), 200
+
+            if not cacheable:
+                return jsonify({
+                    "questions": questions,
+                    "cached": False,
+                    "count": 4,
+                    "status": "ready_uncached",
+                }), 200
+
+            previous = get_cache_row()
+            now = datetime.utcnow()
+
+            if previous is None:
+                result = session.execute(
+                    session.prepare("""
+                        INSERT INTO rag_pipeline_starter_questions (
+                            userid,
+                            pipelinename,
+                            questions,
+                            created_on,
+                            pipeline_created_on
+                        ) VALUES (?, ?, ?, ?, ?)
+                        IF NOT EXISTS
+                    """),
+                    (
+                        float(owner_id),
+                        name,
+                        questions,
+                        now,
+                        pipeline_created_on,
+                    ),
+                )
+            else:
+                # Compare-and-set prevents overwriting a row
+                # changed by another backend worker.
+                result = session.execute(
+                    session.prepare("""
+                        UPDATE rag_pipeline_starter_questions
+                        SET questions=?,
+                            created_on=?,
+                            pipeline_created_on=?
+                        WHERE userid=? AND pipelinename=?
+                        IF questions=?
+                    """),
+                    (
+                        questions,
+                        now,
+                        pipeline_created_on,
+                        float(owner_id),
+                        name,
+                        list(previous.questions or []),
+                    ),
+                )
+
+            applied_row = result.one()
+            applied = bool(
+                getattr(applied_row, "applied", False)
+            ) if applied_row is not None else False
+
+            saved = read_cache()
+
+            if len(saved) != 4:
+                return jsonify({
+                    "error": "Unable to cache starter questions"
+                }), 503
+
+            return jsonify({
+                "questions": saved,
+                "cached": not applied,
+                "count": 4,
+                "status": "ready",
+            }), 200
+
+    except Exception:
+        error_logger.exception(
+            "RAG starter-question generation failed"
+        )
+
+        return jsonify({
+            "error": "Unable to generate starter questions"
+        }), 500
+
+    finally:
+        if session is not None:
+            session.shutdown()
+
+        if cluster is not None:
+            cluster.shutdown()
+
+
+# END KORTEX_RAG_STARTER_QUESTIONS_V1
 
 @app.route(
     '/rag-followups',
@@ -10063,8 +10596,9 @@ def analyze_rag_query_security():
                 error_logger.exception("Failed to close the Cassandra cluster.")
 
 
-def _run_rag_fleet_query(builder, include_pipeline_metadata=False):
-    """Validate scope/time_range, fetch fleet pipelines & queries in one session, and build response."""
+@app.route("/rag-security/analyze-fleet", methods=["POST"])
+def analyze_rag_fleet_security():
+    """Analyze AI security posture across all accessible RAG pipelines in one session."""
     data = request.get_json(silent=True)
     if data is None:
         data = {}
@@ -10104,14 +10638,9 @@ def _run_rag_fleet_query(builder, include_pipeline_metadata=False):
             return jsonify({"error": "Cassandra is unavailable."}), 503
         session, cluster = connection_result
 
-        select_cols = (
-            "userid, pipelinename, llmodel, model_name, file_path"
-            if include_pipeline_metadata
-            else "userid, pipelinename"
-        )
         if effective_scope == "all":
             pipeline_rows = session.execute(
-                f"SELECT {select_cols} FROM rag_function_details"
+                "SELECT userid, pipelinename FROM rag_function_details"
             )
             query_rows = session.execute(
                 """
@@ -10121,7 +10650,7 @@ def _run_rag_fleet_query(builder, include_pipeline_metadata=False):
             )
         else:
             pipeline_stmt = session.prepare(
-                f"SELECT {select_cols} FROM rag_function_details WHERE userid=? ALLOW FILTERING"
+                "SELECT userid, pipelinename FROM rag_function_details WHERE userid=? ALLOW FILTERING"
             )
             pipeline_rows = session.execute(pipeline_stmt, (user_id,))
             query_rows = session.execute(
@@ -10134,36 +10663,24 @@ def _run_rag_fleet_query(builder, include_pipeline_metadata=False):
                 (user_id,),
             )
 
-        if include_pipeline_metadata:
-            pipeline_entries = [
-                {
-                    "pipeline_name": getattr(row, "pipelinename", None),
-                    "owner_user_id": getattr(row, "userid", None),
-                    "llmodel": getattr(row, "llmodel", None),
-                    "model_name": getattr(row, "model_name", None),
-                    "file_path": getattr(row, "file_path", None),
-                }
-                for row in pipeline_rows
-            ]
-        else:
-            pipeline_entries = [
-                (
-                    getattr(row, "pipelinename", None),
-                    getattr(row, "userid", None),
-                )
-                for row in pipeline_rows
-            ]
+        pipeline_entries = [
+            (
+                getattr(row, "pipelinename", None),
+                getattr(row, "userid", None),
+            )
+            for row in pipeline_rows
+        ]
 
-        payload = builder(
+        fleet_summary = analyze_rag_fleet_rows(
             pipeline_entries,
             query_rows,
             time_range=time_range,
             scope=effective_scope,
         )
-        payload["can_view_all_users"] = can_read_admin_data
-        return jsonify(payload), 200
+        fleet_summary["can_view_all_users"] = can_read_admin_data
+        return jsonify(fleet_summary), 200
     except Exception:
-        error_logger.exception("Unable to run RAG fleet security query.")
+        error_logger.exception("Unable to analyze RAG fleet security.")
         return jsonify({"error": "RAG fleet security analysis is unavailable."}), 503
     finally:
         if session is not None:
@@ -10176,21 +10693,6 @@ def _run_rag_fleet_query(builder, include_pipeline_metadata=False):
                 cluster.shutdown()
             except Exception:
                 error_logger.exception("Failed to close the Cassandra cluster.")
-
-
-@app.route("/rag-security/analyze-fleet", methods=["POST"])
-def analyze_rag_fleet_security():
-    """Analyze AI security posture across all accessible RAG pipelines in one session."""
-    return _run_rag_fleet_query(analyze_rag_fleet_rows, include_pipeline_metadata=False)
-
-
-@app.route("/rag-security/flagged-report", methods=["POST"])
-def rag_security_flagged_report():
-    """Return all flagged/blocked queries enriched with pipeline configuration metadata."""
-    return _run_rag_fleet_query(
-        collect_rag_flagged_queries_report,
-        include_pipeline_metadata=True,
-    )
 
 
 
@@ -11163,6 +11665,29 @@ def delete_rag_pipeline(user_id):
             }), 503
 
         session, cluster = result
+
+        # KORTEX_FINAL_RAG_DELETE_ENDPOINT_V1
+        from rag_deletion_cleanup import execute_complete_rag_deletion
+
+        try:
+            cleanup_result = execute_complete_rag_deletion(
+                session,
+                owner_id,
+                pipelinename
+            )
+        except ValueError as cleanup_error:
+            return jsonify({'error': str(cleanup_error)}), 409
+        except Exception:
+            error_logger.exception('Complete RAG deletion failed')
+            return jsonify({
+                'error': 'Pipeline deletion failed. Check cleanup logs.'
+            }), 500
+
+        return jsonify({
+            'message': cleanup_result['message'],
+            'pipelinename': pipelinename,
+            'pipeline_owner_id': owner_id
+        }), 200
 
         owner_value = float(owner_id)
 
