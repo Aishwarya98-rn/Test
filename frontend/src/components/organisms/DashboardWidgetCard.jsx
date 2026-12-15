@@ -1,5 +1,4 @@
 import React, { useMemo, useRef, useState } from "react";
-import { useRouter } from "next/router";
 import {
   Alert,
   Button,
@@ -54,10 +53,7 @@ export function DashboardWidgetCard({
   onConfigure,
   onRemove,
   onRefreshAiSecurity,
-  onDownloadFlaggedReport,
-  downloadingFlaggedReport = false,
 }) {
-  const router = useRouter();
   const { isDark } = useKortexTheme();
   const navigate = useNavigate();
   const containerRef = useRef(null);
@@ -71,16 +67,11 @@ export function DashboardWidgetCard({
   );
 
   const baseName = widget?.title || "kortex-widget";
-  const exportRows = dataset?.tableRows || dataset?.rows || [];
+  const exportRows = dataset?.exportRows || dataset?.tableRows || dataset?.rows || [];
   const hasRows = exportRows.length > 0;
   const isPureTable = widget?.chartType === "table";
   const isAiSecurity = widget?.sourceId === "ai_security";
   const inlineHeight = isAiSecurity ? 350 : 196;
-
-  const navigateToRagObservability = () => {
-    if (!isAiSecurity || editMode) return;
-    router.push("/ai-security?tab=rag");
-  };
 
   const exportMenuItems = [
     {
@@ -103,17 +94,6 @@ export function DashboardWidgetCard({
         message.success("Exported Excel");
       },
     },
-    ...(isAiSecurity && onDownloadFlaggedReport
-      ? [
-          {
-            key: "flagged-report",
-            icon: <FileExcelOutlined />,
-            label: "Download Flagged Queries Report (Excel)",
-            disabled: downloadingFlaggedReport,
-            onClick: onDownloadFlaggedReport,
-          },
-        ]
-      : []),
     {
       key: "json",
       icon: <FileTextOutlined />,
@@ -151,7 +131,7 @@ export function DashboardWidgetCard({
   ];
 
   const cardActions = (
-    <Space size={4} wrap onClick={(e) => e.stopPropagation()}>
+    <Space size={4} wrap>
       {widget?.sourceId === "recently_deployed" && (
         <Button
           type="link"
@@ -202,19 +182,6 @@ export function DashboardWidgetCard({
             },
           ]}
         />
-      )}
-
-      {isAiSecurity && onDownloadFlaggedReport && (
-        <Tooltip title="Download full flagged queries report with pipeline details">
-          <Button
-            size="small"
-            icon={<DownloadOutlined />}
-            loading={downloadingFlaggedReport}
-            onClick={onDownloadFlaggedReport}
-          >
-            Flagged Report
-          </Button>
-        </Tooltip>
       )}
 
       {isAiSecurity && onRefreshAiSecurity && (
@@ -277,33 +244,15 @@ export function DashboardWidgetCard({
     <>
       <Card
         size="small"
-        hoverable={isAiSecurity && !editMode}
-        onClick={
-          isAiSecurity && !editMode && viewMode === "visual"
-            ? navigateToRagObservability
-            : undefined
-        }
         title={
-          <Space
-            size={6}
-            style={isAiSecurity && !editMode ? { cursor: "pointer" } : undefined}
-            onClick={(e) => {
-              if (isAiSecurity && !editMode) {
-                e.stopPropagation();
-                navigateToRagObservability();
-              }
-            }}
-          >
+          <Space size={6}>
             <Text strong style={{ fontSize: 13.5 }}>
               {widget.title}
             </Text>
           </Space>
         }
         extra={cardActions}
-        style={{
-          height: "100%",
-          cursor: isAiSecurity && !editMode && viewMode === "visual" ? "pointer" : undefined,
-        }}
+        style={{ height: "100%" }}
         styles={{
           header: { padding: "6px 12px", minHeight: 38 },
           body: { padding: "10px 12px" },
@@ -315,21 +264,19 @@ export function DashboardWidgetCard({
               <Spin tip="Scanning RAG pipelines..." />
             </div>
           ) : isAiSecurity && liveData?.aiSecurityError && !hasRows ? (
-            <div onClick={(e) => e.stopPropagation()}>
-              <Alert
-                type="warning"
-                showIcon
-                message="Unable to load AI Security data"
-                description={liveData.aiSecurityError}
-                action={
-                  onRefreshAiSecurity ? (
-                    <Button size="small" onClick={onRefreshAiSecurity}>
-                      Retry
-                    </Button>
-                  ) : null
-                }
-              />
-            </div>
+            <Alert
+              type="warning"
+              showIcon
+              message="Unable to load AI Security data"
+              description={liveData.aiSecurityError}
+              action={
+                onRefreshAiSecurity ? (
+                  <Button size="small" onClick={onRefreshAiSecurity}>
+                    Retry
+                  </Button>
+                ) : null
+              }
+            />
           ) : (
             <DynamicWidgetRenderer
               widget={widget}

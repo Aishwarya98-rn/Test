@@ -915,16 +915,17 @@ def collect_rag_flagged_queries_report(
         )
         raw_risk = analysis.get("risk_level")
         risk_level = raw_risk if raw_risk in ("HIGH", "MEDIUM", "LOW") else "LOW"
-        summary_rows.append(
-            {
-                "Pipeline name": pipeline_name,
-                "Risk": risk_level,
-                "Score": analysis["score"],
-                "Queries": analysis["total_queries"],
-                "Flagged": analysis["flagged_queries"],
-                "Blocked": analysis["blocked_queries"],
-            }
-        )
+        if analysis["score"] is not None:
+            summary_rows.append(
+                {
+                    "Pipeline name": pipeline_name,
+                    "Risk": risk_level,
+                    "Score": analysis["score"],
+                    "Queries": analysis["total_queries"],
+                    "Flagged": analysis["flagged_queries"],
+                    "Blocked": analysis["blocked_queries"],
+                }
+            )
 
         for event in analysis.get("events") or []:
             if event.get("status") not in ("FLAGGED", "BLOCKED"):

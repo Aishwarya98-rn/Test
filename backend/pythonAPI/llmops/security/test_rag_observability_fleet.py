@@ -169,6 +169,13 @@ class RagFleetObservabilityTests(unittest.TestCase):
                 "model_name": "gpt-4o-mini",
                 "file_path": "/data/faq.pdf",
             },
+            {
+                "pipeline_name": "idle-rag",
+                "owner_user_id": 7,
+                "llmodel": "openai",
+                "model_name": "gpt-4o-mini",
+                "file_path": "/data/empty.pdf",
+            },
         ]
         rows = [
             make_query_row(
@@ -199,6 +206,8 @@ class RagFleetObservabilityTests(unittest.TestCase):
             reference_time=now,
         )
         self.assertEqual(report["total_flagged"], 2)
+        self.assertEqual(len(report["summary_rows"]), 2)
+        self.assertTrue(all(r["Pipeline name"] != "idle-rag" for r in report["summary_rows"]))
         self.assertEqual(
             list(report["summary_rows"][0].keys()),
             ["Pipeline name", "Risk", "Score", "Queries", "Flagged", "Blocked"],

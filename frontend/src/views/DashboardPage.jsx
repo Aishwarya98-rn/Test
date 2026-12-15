@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import axios from "axios";
-import * as XLSX from "xlsx";
 import { useRouter } from "next/router";
 import { API_ENDPOINTS } from "@/api/endpoints";
 import {
@@ -301,7 +300,6 @@ export function DashboardPage({ user_id }) {
   const [aiSecurityFleet, setAiSecurityFleet] = useState(null);
   const [aiSecurityLoading, setAiSecurityLoading] = useState(false);
   const [aiSecurityError, setAiSecurityError] = useState("");
-  const [downloadingFlaggedReport, setDownloadingFlaggedReport] = useState(false);
 
   // Widget Builder Workspace states
   const [dashboards, setDashboards] = useState(() => [createDefaultDashboard()]);
@@ -830,142 +828,6 @@ export function DashboardPage({ user_id }) {
     loadAiSecurityFleet();
   }, [user_id, loadAiSecurityFleet]);
 
-  const handleDownloadFlaggedReport = useCallback(async () => {
-    const token =
-      typeof window !== "undefined" ? window.localStorage.getItem("token") : null;
-    if (!token) {
-      message.warning("Session token is missing. Please sign in again.");
-      return;
-    }
-
-    setDownloadingFlaggedReport(true);
-    try {
-      let summaryRows = [];
-      let flaggedQueries = [];
-
-      try {
-        const response = await axios.post(
-          API_ENDPOINTS.RAG_SECURITY_FLAGGED_REPORT,
-          { scope: "auto", time_range: "all" },
-          { headers: { Authorization: `Bearer ${token}` }, timeout: 45000 }
-        );
-        summaryRows = Array.isArray(response.data?.summary_rows)
-          ? response.data.summary_rows
-          : [];
-        flaggedQueries = Array.isArray(response.data?.flagged_queries)
-          ? response.data.flagged_queries
-          : [];
-      } catch {
-        // Fallback using existing analyze endpoint across pipelines that have flagged queries
-        const fleetPipelines = Array.isArray(aiSecurityFleet?.pipelines)
-          ? aiSecurityFleet.pipelines
-          : [];
-        summaryRows = fleetPipelines.map((p) => ({
-          "Pipeline name": p.pipeline,
-          Risk: p.risk_level,
-          Score: p.score ?? "",
-          Queries: p.total_queries ?? 0,
-          Flagged: p.flagged_queries ?? 0,
-          Blocked: p.blocked_queries ?? 0,
-        }));
-        const targets = fleetPipelines.filter((p) => (p.flagged_queries || 0) > 0);
-        const scope = aiSecurityFleet?.scope === "all" ? "all" : "user";
-        for (let i = 0; i < targets.length; i += 4) {
-          const batch = targets.slice(i, i + 4);
-          const responses = await Promise.all(
-            batch.map((p) =>
-              axios
-                .post(
-                  API_ENDPOINTS.RAG_SECURITY_ANALYZE,
-                  { pipeline: p.pipeline, scope, time_range: "all" },
-                  { headers: { Authorization: `Bearer ${token}` }, timeout: 30000 }
-                )
-                .catch(() => null)
-            )
-          );
-          batch.forEach((p, idx) => {
-            const events = responses[idx]?.data?.events || [];
-            events
-              .filter((ev) => ev?.status === "FLAGGED" || ev?.status === "BLOCKED")
-              .forEach((ev) => {
-                flaggedQueries.push({
-                  pipeline: p.pipeline,
-                  owner_user_id: p.owner_user_id,
-                  llmodel: "",
-                  model_name: ev.model_used || "",
-                  file_path: "",
-                  query_user_id: ev.user_id,
-                  question: ev.question || "",
-                  findings: ev.findings || [],
-                  severity: ev.severity || "info",
-                  status: ev.status,
-                  blocked_by_guardrail: Boolean(ev.blocked_by_guardrail),
-                  guardrail_reason: ev.guardrail_reason || "",
-                  model_used: ev.model_used || "",
-                  timestamp: ev.timestamp || "",
-                });
-              });
-          });
-        }
-      }
-
-      if (summaryRows.length === 0 && flaggedQueries.length === 0) {
-        message.info("No AI Security data available to export.");
-        return;
-      }
-
-      const flaggedSheetRows = flaggedQueries.map((item) => ({
-        "Pipeline name": item.pipeline || "",
-        "Pipeline Owner": item.owner_user_id != null ? `User ${item.owner_user_id}` : "",
-        "LLM Provider": item.llmodel || "",
-        "Pipeline Model": item.model_name || item.model_used || "",
-        "Pipeline Files": item.file_path || "",
-        "Query User": item.query_user_id != null ? `User ${item.query_user_id}` : "",
-        "Flagged Query": item.question || "",
-        "Attack Type / Findings": Array.isArray(item.findings) ? item.findings.join(", ") : "",
-        Severity: item.severity ? String(item.severity).toUpperCase() : "INFO",
-        Status: item.status || "FLAGGED",
-        "Blocked by Guardrail": item.blocked_by_guardrail ? "Yes" : "No",
-        "Guardrail Reason": item.guardrail_reason || "",
-        Timestamp: item.timestamp || "",
-      }));
-
-      const workbook = XLSX.utils.book_new();
-      const summarySheet = XLSX.utils.json_to_sheet(
-        summaryRows.map((row) => ({
-          "Pipeline name": row["Pipeline name"],
-          Risk: row.Risk,
-          Score: row.Score ?? "",
-          Queries: row.Queries ?? 0,
-          Flagged: row.Flagged ?? 0,
-          Blocked: row.Blocked ?? 0,
-        }))
-      );
-      XLSX.utils.book_append_sheet(workbook, summarySheet, "Pipeline Summary");
-
-      const flaggedSheet = XLSX.utils.json_to_sheet(
-        flaggedSheetRows.length > 0
-          ? flaggedSheetRows
-          : [{ Message: "No flagged queries found for the selected scope." }]
-      );
-      XLSX.utils.book_append_sheet(workbook, flaggedSheet, "Flagged Queries");
-
-      const dateSuffix = new Date().toISOString().slice(0, 10);
-      XLSX.writeFile(workbook, `ai-security-flagged-report-${dateSuffix}.xlsx`);
-      message.success(
-        `Downloaded report (${flaggedSheetRows.length} flagged queries across ${summaryRows.length} pipelines)`
-      );
-    } catch (error) {
-      message.error(
-        error?.response?.data?.error ||
-          error?.message ||
-          "Unable to download flagged queries report."
-      );
-    } finally {
-      setDownloadingFlaggedReport(false);
-    }
-  }, [aiSecurityFleet]);
-
   const liveData = useMemo(
     () => ({
       modelSummary,
@@ -1239,8 +1101,6 @@ export function DashboardPage({ user_id }) {
                       }}
                       onRemove={() => handleRemoveWidget(widget.id)}
                       onRefreshAiSecurity={loadAiSecurityFleet}
-                      onDownloadFlaggedReport={handleDownloadFlaggedReport}
-                      downloadingFlaggedReport={downloadingFlaggedReport}
                     />
                   </Col>
                   {widget.id === "w-recent-models" && (

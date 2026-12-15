@@ -343,6 +343,7 @@ export function DynamicWidgetRenderer({
                 value={stat.value}
                 accentColor={stat.color}
                 helper={stat.helper}
+                onClick={stat.href ? () => navigate(stat.href) : undefined}
               />
             </Col>
           ))}
@@ -447,6 +448,7 @@ export function DynamicWidgetRenderer({
                     value={stat.value}
                     accentColor={stat.color}
                     helper={stat.helper}
+                    onClick={stat.href ? () => navigate(stat.href) : undefined}
                   />
                 </Col>
               ))}

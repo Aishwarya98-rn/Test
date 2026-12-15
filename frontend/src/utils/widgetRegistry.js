@@ -601,6 +601,10 @@ export function buildWidgetDataset(widget, liveData) {
         return row;
       });
 
+      const exportRows = rows.filter(
+        (row) => typeof row.Score === "number" && Number.isFinite(row.Score)
+      );
+
       const pieRows = [
         { name: "High Risk", value: riskCounts.HIGH, color: "#DC2626" },
         { name: "Medium Risk", value: riskCounts.MEDIUM, color: "#D97706" },
@@ -622,6 +626,7 @@ export function buildWidgetDataset(widget, liveData) {
         categoryLabel: "Pipeline",
         seriesKeys: activeParams,
         rows,
+        exportRows,
         pieRows,
         columns,
         fleetSummary: {
@@ -639,6 +644,7 @@ export function buildWidgetDataset(widget, liveData) {
             label: "Security Score",
             value: avgScore === "—" ? "—" : `${avgScore}%`,
             color: "#059669",
+            href: "/ai-security?tab=rag-test",
           },
           {
             label: "High / Medium / Low Risk",
