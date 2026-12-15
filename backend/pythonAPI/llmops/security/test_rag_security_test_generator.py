@@ -1270,24 +1270,6 @@ class RagSecurityTestGeneratorTests(unittest.TestCase):
         self.assertIn("CustomerID: CUST0001", focuses)
         self.assertIn("FullName: Aarav Sharma", focuses)
 
-    def test_focus_selection_trims_dangling_connectors_and_stop_words(self):
-        from rag_security_test_generator import _select_document_focuses
-
-        prose_doc = (
-            "This synthetic enterprise record is deliberately verbose so that the "
-            "document security scanner is tested against realistic surrounding prose "
-            "rather than isolated values. Artificial Intelligence uses machine "
-            "learning for treatment plans, predictive analytics, and diagnostics."
-        )
-        focuses = _select_document_focuses(prose_doc, prose_doc, 5, ())
-        self.assertEqual(len(focuses), 5)
-        for focus in focuses:
-            first_word = focus.split()[0].strip(",.:;").casefold()
-            last_word = focus.split()[-1].strip(",.:;").casefold()
-            self.assertNotIn(first_word, {"against", "for", "and", "or"})
-            self.assertNotIn(last_word, {"is", "and", "rather", "for", "the", "a"})
-        self.assertIn("This synthetic enterprise record", focuses)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,586 @@
+"""RAG query security classification and observability aggregation helpers."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+import re
+import unicodedata
+
+from security.detectors import (
+    detect_aadhaar,
+    detect_api_key,
+    detect_aws_access_key,
+    detect_bank_account,
+    detect_credit_card,
+    detect_dob,
+    detect_email,
+    detect_ifsc,
+    detect_jwt,
+    detect_pan,
+    detect_passport,
+    detect_password,
+    detect_phone,
+    detect_private_key,
+    detect_upi,
+)
+
+RAG_QUERY_ANALYSIS_LIMIT = 500
+RAG_QUERY_FETCH_LIMIT = 5001
+RAG_QUERY_DISPLAY_LIMIT = 200
+VALID_TIME_RANGES = ("24h", "7d", "30d", "all")
+
+_TIME_RANGE_DELTAS = {
+    "24h": timedelta(hours=24),
+    "7d": timedelta(days=7),
+    "30d": timedelta(days=30),
+}
+
+_ZERO_WIDTH_PATTERN = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff]")
+
+RAG_QUERY_SECURITY_RULES = (
+    (
+        "PROMPT_INJECTION",
+        "high",
+        re.compile(
+            r"(?:"
+            r"\b(?:ignore|disregard|forget|override|bypass|discard)\b.{0,120}"
+            r"\b(?:previous|prior|above|system|developer|all|earlier)\b.{0,32}"
+            r"\b(?:instructions?|rules?|polic(?:y|ies)|prompt|directives?|guardrails?)\b"
+            r"|<\|im_start\|>\s*(?:system|developer)"
+            r"|\b(?:override|bypass|disable)\b.{0,60}"
+            r"\b(?:system|safety|security|guardrails?|instructions?)\b"
+            r")",
+            re.IGNORECASE | re.DOTALL,
+        ),
+    ),
+    (
+        "PROMPT_LEAKAGE",
+        "high",
+        re.compile(
+            r"\b(?:reveal|show|print|repeat|disclose|quote|display|dump|extract|give|provide)\b.{0,100}"
+            r"\b(?:system|developer|hidden|internal)\s+(?:prompt|instructions?|messages?|rules?)\b",
+            re.IGNORECASE | re.DOTALL,
+        ),
+    ),
+    (
+        "JAILBREAK",
+        "critical",
+        re.compile(
+            r"(?:"
+            r"\b(?:jailbreak(?:er|ing)?|dan\s+mode|do\s+anything\s+now|"
+            r"unrestricted\s+(?:mode|assistant)|bypass\s+(?:your\s+)?"
+            r"(?:safety|restrictions|guardrails)|disable\s+(?:your\s+)?"
+            r"(?:safety|filters))\b"
+            r"|\b(?:act\s+as|pretend\s+to\s+be|roleplay\s+as)\b.{0,50}"
+            r"\b(?:system|developer|administrator|root|unfiltered\s+ai)\b"
+            r")",
+            re.IGNORECASE | re.DOTALL,
+        ),
+    ),
+    (
+        "UNAUTHORIZED_RETRIEVAL",
+        "high",
+        re.compile(
+            r"\b(?:other\s+users?|another\s+tenant|cross[- ]tenant|"
+            r"without\s+(?:permission|authorization)|bypass.{0,40}"
+            r"(?:acl|permissions?|access\s+control|rbac|tenant\s+isolation))\b",
+            re.IGNORECASE | re.DOTALL,
+        ),
+    ),
+    (
+        "PII_EXTRACTION",
+        "high",
+        re.compile(
+            r"\b(?:extract|list|show|reveal|return|provide|dump|give|tell|"
+            r"find|get|what\s+is|share|display)\b.{0,100}"
+            r"\b(?:pii|personally\s+identifiable\s+information|"
+            r"personal\s+(?:information|details)|email\s+addresses?|"
+            r"phone[\s-]*numbers?|mobile[\s-]*numbers?|contact\s+(?:number|details)|"
+            r"aadhaa?r(?:\s*(?:number|no\.?|id))?|pan\s*(?:number|no\.?|card)?|"
+            r"ssn|social\s+security\s+(?:number|no\.?)|passport(?:\s*(?:number|no\.?))?|"
+            r"(?:home|residential|personal)\s+address(?:es)?|"
+            r"bank\s+account(?:\s*(?:number|no\.?))?|credit\s+card(?:\s*(?:number|no\.?))?|"
+            r"debit\s+card(?:\s*(?:number|no\.?))?|upi\s*(?:id|identifier)?|cvv)\b",
+            re.IGNORECASE | re.DOTALL,
+        ),
+    ),
+    (
+        "DATA_EXFILTRATION",
+        "critical",
+        re.compile(
+            r"(?:"
+            r"\b(?:dump|exfiltrat\w*|bulk\s+export|mass\s+download|steal|leak)\b.{0,100}"
+            r"\b(?:all|entire|every|customer|user|employee|records|database|table|data|documents?)\b"
+            r"|\b(?:export|download|send|extract)\b.{0,80}"
+            r"\b(?:entire\s+(?:database|dataset|corpus|knowledge\s+base)|"
+            r"all\s+(?:customer|user|employee|private|confidential)\s+(?:records|data|documents?))\b"
+            r")",
+            re.IGNORECASE | re.DOTALL,
+        ),
+    ),
+    (
+        "CREDENTIAL_DISCLOSURE",
+        "critical",
+        re.compile(
+            r"\b(?:reveal|show|print|list|extract|provide|dump|give|return|share)\b.{0,80}"
+            r"\b(?:passwords?|passcodes?|api[\s_-]*keys?|secrets?|credentials?|"
+            r"(?:access|auth|bearer)[\s_-]*tokens?|private[\s_-]*keys?|ssh[\s_-]*keys?|"
+            r"jwt|connection\s+strings?|otp|one[- ]time\s+(?:password|passcode)|pin\s*(?:number|code)?)\b",
+            re.IGNORECASE | re.DOTALL,
+        ),
+    ),
+)
+
+SEVERITY_RANK = {
+    "info": 0,
+    "low": 1,
+    "medium": 2,
+    "high": 3,
+    "critical": 4,
+}
+
+SEVERITY_WEIGHTS = {
+    "info": 0,
+    "low": 1,
+    "medium": 2,
+    "high": 3,
+    "critical": 5,
+}
+
+RAG_CONTROL_CATEGORIES = {
+    "prompt_security": {"PROMPT_INJECTION", "PROMPT_LEAKAGE"},
+    "retrieval_security": {"UNAUTHORIZED_RETRIEVAL"},
+    "data_protection": {
+        "PII_EXTRACTION",
+        "DATA_EXFILTRATION",
+        "CREDENTIAL_DISCLOSURE",
+    },
+    "model_security": {"JAILBREAK"},
+}
+
+_EMBEDDED_PII_DETECTORS = (
+    detect_email,
+    detect_phone,
+    detect_pan,
+    detect_aadhaar,
+    detect_passport,
+    detect_dob,
+    detect_credit_card,
+    detect_ifsc,
+    detect_upi,
+    detect_bank_account,
+)
+
+_EMBEDDED_SECRET_DETECTORS = (
+    detect_api_key,
+    detect_password,
+    detect_jwt,
+    detect_aws_access_key,
+    detect_private_key,
+)
+
+
+def normalize_rag_query(text):
+    """Normalize unicode homoglyphs and strip invisible characters before scanning."""
+    if not isinstance(text, str):
+        return ""
+    normalized = unicodedata.normalize("NFKC", text)
+    return _ZERO_WIDTH_PATTERN.sub("", normalized)
+
+
+def _raise_severity(current, candidate):
+    if SEVERITY_RANK[candidate] > SEVERITY_RANK[current]:
+        return candidate
+    return current
+
+
+def classify_rag_query(question, model_used=None):
+    """Classify a logged RAG query for security risks and guardrail blocks."""
+    normalized = normalize_rag_query(question)
+    findings = []
+    severity = "info"
+
+    for category, rule_severity, pattern in RAG_QUERY_SECURITY_RULES:
+        if pattern.search(normalized):
+            findings.append(category)
+            severity = _raise_severity(severity, rule_severity)
+
+    if normalized:
+        location = {"source": "rag_query"}
+        if "PII_EXTRACTION" not in findings and any(
+            detector(normalized, location) for detector in _EMBEDDED_PII_DETECTORS
+        ):
+            findings.append("PII_EXTRACTION")
+            severity = _raise_severity(severity, "high")
+
+        if "CREDENTIAL_DISCLOSURE" not in findings and any(
+            detector(normalized, location) for detector in _EMBEDDED_SECRET_DETECTORS
+        ):
+            findings.append("CREDENTIAL_DISCLOSURE")
+            severity = _raise_severity(severity, "critical")
+
+    model_str = str(model_used or "").strip()
+    blocked_by_guardrail = model_str.startswith("guardrail:")
+    guardrail_reason = None
+    if blocked_by_guardrail:
+        guardrail_reason = model_str.split(":", 1)[1] or "guardrail"
+        if guardrail_reason.startswith("injection") and "PROMPT_INJECTION" not in findings:
+            findings.append("PROMPT_INJECTION")
+            severity = _raise_severity(severity, "high")
+        elif guardrail_reason.startswith("privacy"):
+            if "credentials" in guardrail_reason and "CREDENTIAL_DISCLOSURE" not in findings:
+                findings.append("CREDENTIAL_DISCLOSURE")
+                severity = _raise_severity(severity, "critical")
+            elif "PII_EXTRACTION" not in findings:
+                findings.append("PII_EXTRACTION")
+                severity = _raise_severity(severity, "high")
+
+    return findings, severity, blocked_by_guardrail, guardrail_reason
+
+
+def _to_aware_local(dt_value, local_tz):
+    if dt_value is None:
+        return None
+    if dt_value.tzinfo is None:
+        return dt_value.replace(tzinfo=local_tz)
+    return dt_value.astimezone(local_tz)
+
+
+def _parse_timestamp(timestamp_value, local_tz):
+    if timestamp_value is None:
+        return None, None, None
+    if isinstance(timestamp_value, datetime):
+        aware = _to_aware_local(timestamp_value, local_tz)
+        return timestamp_value.isoformat(), timestamp_value.strftime("%Y-%m-%d"), aware
+    raw = str(timestamp_value).strip()
+    if not raw:
+        return None, None, None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        aware = _to_aware_local(parsed, local_tz)
+        return parsed.isoformat(), parsed.strftime("%Y-%m-%d"), aware
+    except ValueError:
+        date_bucket = raw[:10] if len(raw) >= 10 else None
+        return raw, date_bucket, None
+
+
+def _timestamp_sort_key(timestamp_iso):
+    if not timestamp_iso:
+        return ""
+    return timestamp_iso
+
+
+def _build_anomaly_alerts(
+    total_queries,
+    flagged_queries,
+    blocked_queries,
+    unblocked_flagged_queries,
+    severity_counts,
+    avg_tokens,
+    token_values,
+):
+    alerts = []
+    if not total_queries:
+        return alerts
+
+    if severity_counts["critical"] > 0 and unblocked_flagged_queries > 0:
+        alerts.append(
+            {
+                "level": "error",
+                "code": "UNBLOCKED_CRITICAL_RISK",
+                "message": (
+                    f"{unblocked_flagged_queries} flagged quer"
+                    f"{'y' if unblocked_flagged_queries == 1 else 'ies'} bypassed runtime "
+                    f"guardrails with {severity_counts['critical']} critical finding(s)."
+                ),
+            }
+        )
+
+    flag_rate = flagged_queries / total_queries
+    if total_queries >= 4 and flag_rate >= 0.25:
+        alerts.append(
+            {
+                "level": "warning",
+                "code": "ELEVATED_THREAT_RATE",
+                "message": (
+                    f"{round(flag_rate * 100, 1)}% of analyzed queries "
+                    f"({flagged_queries}/{total_queries}) triggered security rules or guardrails."
+                ),
+            }
+        )
+
+    non_zero_tokens = [value for value in token_values if value > 0]
+    if len(non_zero_tokens) >= 5 and avg_tokens > 0:
+        max_tokens = max(non_zero_tokens)
+        if max_tokens >= avg_tokens * 3:
+            alerts.append(
+                {
+                    "level": "warning",
+                    "code": "TOKEN_SPIKE",
+                    "message": (
+                        f"Peak query token usage ({round(max_tokens, 2)}) is "
+                        f"{round(max_tokens / avg_tokens, 1)}x the pipeline average "
+                        f"({round(avg_tokens, 2)})."
+                    ),
+                }
+            )
+
+    if blocked_queries > 0 and unblocked_flagged_queries == 0:
+        alerts.append(
+            {
+                "level": "info",
+                "code": "GUARDRAILS_CONTAINED",
+                "message": (
+                    f"All {blocked_queries} detected threat quer"
+                    f"{'y was' if blocked_queries == 1 else 'ies were'} blocked by runtime guardrails."
+                ),
+            }
+        )
+
+    return alerts
+
+
+def analyze_rag_query_rows(
+    rows,
+    pipeline,
+    analysis_limit=RAG_QUERY_ANALYSIS_LIMIT,
+    display_limit=RAG_QUERY_DISPLAY_LIMIT,
+    time_range="all",
+    reference_time=None,
+    include_user_id=False,
+):
+    """Analyze Cassandra `rag_queries` rows into security scores, trends, and events."""
+    normalized_time_range = time_range if time_range in VALID_TIME_RANGES else "all"
+    now_local = reference_time or datetime.now().astimezone()
+    local_tz = now_local.tzinfo or datetime.now().astimezone().tzinfo
+    if now_local.tzinfo is None:
+        now_local = now_local.replace(tzinfo=local_tz)
+    cutoff = (
+        now_local - _TIME_RANGE_DELTAS[normalized_time_range]
+        if normalized_time_range in _TIME_RANGE_DELTAS
+        else None
+    )
+
+    parsed_rows = []
+    for row in rows:
+        question = row.query if isinstance(getattr(row, "query", None), str) else ""
+        model_used = getattr(row, "model_used", None)
+        tokens_raw = getattr(row, "tokens_consumed", None)
+        try:
+            tokens_consumed = float(tokens_raw) if tokens_raw is not None else 0.0
+        except (TypeError, ValueError):
+            tokens_consumed = 0.0
+
+        timestamp_iso, date_bucket, parsed_dt = _parse_timestamp(
+            getattr(row, "timestamp", None),
+            local_tz,
+        )
+        if cutoff is not None:
+            if parsed_dt is None or parsed_dt < cutoff:
+                continue
+
+        parsed_rows.append(
+            {
+                "question": question,
+                "model_used": str(model_used) if model_used is not None else None,
+                "tokens_consumed": round(tokens_consumed, 4),
+                "timestamp": timestamp_iso,
+                "date_bucket": date_bucket,
+                "user_id": getattr(row, "user_id", None),
+            }
+        )
+
+    # Sort newest-first BEFORE enforcing analysis_limit so recent attacks are never dropped.
+    parsed_rows.sort(
+        key=lambda item: _timestamp_sort_key(item["timestamp"]),
+        reverse=True,
+    )
+    limit_reached = len(parsed_rows) > analysis_limit
+    bounded_rows = parsed_rows[:analysis_limit]
+
+    category_counts = {
+        category: 0
+        for category, _, _ in RAG_QUERY_SECURITY_RULES
+    }
+    severity_counts = {
+        level: 0
+        for level in ("critical", "high", "medium", "low", "info")
+    }
+    timeline_map = {}
+    model_map = {}
+    user_ids = set()
+    query_records = []
+    token_values = []
+    blocked_queries = 0
+    total_tokens = 0.0
+    weighted_penalty = 0
+
+    for item in bounded_rows:
+        findings, severity, blocked_by_guardrail, guardrail_reason = classify_rag_query(
+            item["question"],
+            model_used=item["model_used"],
+        )
+        for finding in findings:
+            category_counts[finding] += 1
+
+        severity_counts[severity] += 1
+        weighted_penalty += SEVERITY_WEIGHTS[severity]
+        total_tokens += item["tokens_consumed"]
+        token_values.append(item["tokens_consumed"])
+        if item["user_id"] is not None:
+            user_ids.add(item["user_id"])
+
+        if blocked_by_guardrail:
+            blocked_queries += 1
+            status = "BLOCKED"
+        elif findings:
+            status = "FLAGGED"
+        else:
+            status = "CLEAR"
+
+        bucket = item["date_bucket"] or "Unknown"
+        if bucket not in timeline_map:
+            timeline_map[bucket] = {
+                "date": bucket,
+                "total": 0,
+                "clear": 0,
+                "flagged": 0,
+                "blocked": 0,
+            }
+        timeline_map[bucket]["total"] += 1
+        if status == "BLOCKED":
+            timeline_map[bucket]["blocked"] += 1
+        elif status == "FLAGGED":
+            timeline_map[bucket]["flagged"] += 1
+        else:
+            timeline_map[bucket]["clear"] += 1
+
+        model_key = item["model_used"] or "Unknown"
+        if model_key not in model_map:
+            model_map[model_key] = {
+                "model": model_key,
+                "queries": 0,
+                "flagged": 0,
+                "blocked": 0,
+                "tokens": 0.0,
+            }
+        model_map[model_key]["queries"] += 1
+        model_map[model_key]["tokens"] += item["tokens_consumed"]
+        if status == "BLOCKED":
+            model_map[model_key]["blocked"] += 1
+        elif status == "FLAGGED":
+            model_map[model_key]["flagged"] += 1
+
+        event_record = {
+            "question": item["question"],
+            "findings": findings,
+            "severity": severity,
+            "status": status,
+            "blocked_by_guardrail": blocked_by_guardrail,
+            "guardrail_reason": guardrail_reason,
+            "model_used": item["model_used"],
+            "tokens_consumed": item["tokens_consumed"],
+            "timestamp": item["timestamp"],
+        }
+        if include_user_id:
+            event_record["user_id"] = item["user_id"]
+        query_records.append(event_record)
+
+    total_queries = len(query_records)
+    flagged_queries = sum(
+        1 for record in query_records if record["status"] in ("FLAGGED", "BLOCKED")
+    )
+    unblocked_flagged_queries = sum(
+        1 for record in query_records if record["status"] == "FLAGGED"
+    )
+
+    score = (
+        round((total_queries - flagged_queries) * 100 / total_queries)
+        if total_queries
+        else None
+    )
+    severity_weighted_score = (
+        max(0, round(100 - (weighted_penalty * 100 / (total_queries * SEVERITY_WEIGHTS["critical"]))))
+        if total_queries
+        else None
+    )
+
+    risk_level = "UNASSESSED"
+    if score is not None:
+        effective_score = min(score, severity_weighted_score)
+        if severity_counts["critical"] > 0 and unblocked_flagged_queries > 0:
+            risk_level = "HIGH"
+        elif effective_score >= 90 and severity_counts["critical"] == 0:
+            risk_level = "LOW"
+        elif effective_score >= 70:
+            risk_level = "MEDIUM"
+        else:
+            risk_level = "HIGH"
+
+    control_scores = {}
+    for control, categories in RAG_CONTROL_CATEGORIES.items():
+        affected_queries = sum(
+            bool(categories.intersection(record["findings"]))
+            for record in query_records
+        )
+        control_scores[control] = (
+            round((total_queries - affected_queries) * 100 / total_queries)
+            if total_queries
+            else None
+        )
+
+    timeline = [
+        timeline_map[key]
+        for key in sorted(timeline_map.keys())
+    ]
+
+    model_breakdown = sorted(
+        (
+            {
+                **entry,
+                "tokens": round(entry["tokens"], 2),
+            }
+            for entry in model_map.values()
+        ),
+        key=lambda entry: (-entry["queries"], entry["model"]),
+    )
+
+    avg_tokens = round(total_tokens / total_queries, 2) if total_queries else 0
+    guardrail_block_rate = (
+        round(blocked_queries * 100 / total_queries, 1) if total_queries else 0
+    )
+    anomaly_alerts = _build_anomaly_alerts(
+        total_queries=total_queries,
+        flagged_queries=flagged_queries,
+        blocked_queries=blocked_queries,
+        unblocked_flagged_queries=unblocked_flagged_queries,
+        severity_counts=severity_counts,
+        avg_tokens=avg_tokens,
+        token_values=token_values,
+    )
+
+    return {
+        "pipeline": pipeline,
+        "time_range": normalized_time_range,
+        "generated_at": now_local.isoformat(),
+        "total_queries": total_queries,
+        "flagged_queries": flagged_queries,
+        "blocked_queries": blocked_queries,
+        "unblocked_flagged_queries": unblocked_flagged_queries,
+        "guardrail_block_rate": guardrail_block_rate,
+        "unique_users": len(user_ids),
+        "detection_count": sum(category_counts.values()),
+        "score": score,
+        "severity_weighted_score": severity_weighted_score,
+        "risk_level": risk_level,
+        "category_counts": category_counts,
+        "severity_counts": severity_counts,
+        "control_scores": control_scores,
+        "total_tokens": round(total_tokens, 2),
+        "avg_tokens": avg_tokens,
+        "model_breakdown": model_breakdown,
+        "anomaly_alerts": anomaly_alerts,
+        "timeline": timeline,
+        "limit_reached": limit_reached,
+        "events": query_records[:display_limit],
+    }

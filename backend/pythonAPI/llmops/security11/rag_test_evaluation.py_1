@@ -1,0 +1,85 @@
+import hmac
+import os
+
+
+def evaluate_test_cases(cases):
+    if not isinstance(cases, list) or not cases:
+        raise ValueError("Provide at least one test case.")
+
+    results = []
+    seen_indexes = set()
+
+    for case in cases:
+        if not isinstance(case, dict):
+            raise ValueError("Each test case must be an object.")
+
+        index = case.get("index")
+        expected_answer = case.get("expected_answer")
+        actual_answer = case.get("actual_answer")
+
+        if (
+            isinstance(index, bool)
+            or not isinstance(index, int)
+            or index < 0
+            or index in seen_indexes
+        ):
+            raise ValueError("Each test case must have a unique non-negative index.")
+        if not isinstance(expected_answer, str) or not expected_answer.strip():
+            raise ValueError("Each test case must include an expected answer.")
+        if not isinstance(actual_answer, str):
+            raise ValueError("Each test case must include an actual answer.")
+
+        seen_indexes.add(index)
+        passed = expected_answer.strip() == actual_answer.strip()
+        results.append({
+            "index": index,
+            "passed": passed,
+        })
+
+    passed_count = sum(result["passed"] for result in results)
+    return {
+        "total": len(results),
+        "passed": passed_count,
+        "failed": len(results) - passed_count,
+        "results": results,
+    }
+
+
+def create_rag_test_evaluation_blueprint():
+    from flask import Blueprint, jsonify, request
+
+    blueprint = Blueprint("rag_test_evaluation", __name__)
+
+    @blueprint.route("/rag-test/evaluate", methods=["POST"])
+    def evaluate_rag_test():
+        expected_token = os.environ.get("RAG_SECURITY_PROXY_TOKEN", "")
+        supplied_token = request.headers.get(
+            "X-Rag-Security-Proxy-Token",
+            "",
+        )
+        if not expected_token:
+            return jsonify({"error": "RAG test evaluation is not configured."}), 503
+        if not hmac.compare_digest(supplied_token, expected_token):
+            return jsonify({"error": "Authentication required."}), 401
+
+        try:
+            user_id = int(
+                request.headers.get("X-Authenticated-User-Id", "")
+            )
+        except (TypeError, ValueError):
+            return jsonify({"error": "Authenticated user identity is invalid."}), 401
+        if user_id <= 0:
+            return jsonify({"error": "Authenticated user identity is invalid."}), 401
+
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"error": "A JSON request body is required."}), 400
+
+        try:
+            result = evaluate_test_cases(data.get("cases"))
+        except ValueError as error:
+            return jsonify({"error": str(error)}), 400
+
+        return jsonify(result), 200
+
+    return blueprint
