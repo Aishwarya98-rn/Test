@@ -644,7 +644,7 @@ export function buildWidgetDataset(widget, liveData) {
             label: "Security Score",
             value: avgScore === "—" ? "—" : `${avgScore}%`,
             color: "#059669",
-            href: "/ai-security?tab=rag-test",
+            href: "/ai-security?tab=rag",
           },
           {
             label: "High / Medium / Low Risk",
