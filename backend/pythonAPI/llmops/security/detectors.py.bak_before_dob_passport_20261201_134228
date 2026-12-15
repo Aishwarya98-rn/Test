@@ -1,0 +1,441 @@
+import re
+
+
+EMAIL_PATTERN = re.compile(
+    r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
+)
+
+PAN_PATTERN = re.compile(
+    r"\b[A-Z]{5}[0-9]{4}[A-Z]\b",
+    re.IGNORECASE,
+)
+
+INDIAN_MOBILE_PATTERN = re.compile(
+    r"(?<!\d)(?:\+91[\s-]?|91[\s-]?)?([6-9][0-9]{9})(?!\d)"
+)
+
+AADHAAR_PATTERN = re.compile(
+    r"(?<!\d)([0-9]{4}[\s-]?[0-9]{4}[\s-]?[0-9]{4})(?!\d)"
+)
+
+AADHAAR_CONTEXT_PATTERN = re.compile(
+    r"\b(?:aadhaar|aadhar|aadhaar\s*(?:number|no|id)|"
+    r"aadhar\s*(?:number|no|id))\b",
+    re.IGNORECASE,
+)
+
+CREDIT_CARD_PATTERN = re.compile(
+    r"(?<!\d)(?:[0-9][\s-]?){12,18}[0-9](?!\d)"
+)
+
+CREDIT_CARD_CONTEXT_PATTERN = re.compile(
+    r"\b(?:credit[\s_-]*card|card[\s_-]*(?:number|no)|"
+    r"credit[\s_-]*card[\s_-]*(?:number|no))\b",
+    re.IGNORECASE,
+)
+
+API_KEY_CONTEXT_PATTERN = re.compile(
+    r"\b(?:api[\s_-]*key|apikey)\b",
+    re.IGNORECASE,
+)
+
+PASSWORD_CONTEXT_PATTERN = re.compile(
+    r"\b(?:password|passwd|pwd|passcode)\b",
+    re.IGNORECASE,
+)
+
+SECRET_CONTEXT_PATTERN = re.compile(
+    r"\b(?:secret|client[\s_-]*secret|access[\s_-]*token|"
+    r"auth[\s_-]*token|bearer[\s_-]*token|private[\s_-]*key)\b",
+    re.IGNORECASE,
+)
+
+CREDENTIAL_VALUE_PATTERN = re.compile(
+    r"[A-Za-z0-9_./+=:@$!%*?#~-]{4,}"
+)
+
+
+def _mask_email(value):
+    local, domain = value.split("@", 1)
+
+    if len(local) <= 2:
+        masked_local = local[0] + "*"
+    else:
+        masked_local = local[:2] + ("*" * max(2, len(local) - 2))
+
+    return f"{masked_local}@{domain}"
+
+
+def _mask_pan(value):
+    value = value.upper()
+
+    if len(value) != 10:
+        return "**********"
+
+    return value[:2] + "***" + value[5:9] + "*"
+
+
+def _mask_phone(value):
+    digits = re.sub(r"\D", "", value)
+
+    if len(digits) >= 10:
+        return "XXXXXX" + digits[-4:]
+
+    return "**********"
+
+def _mask_aadhaar(value):
+    digits = re.sub(r"\D", "", str(value))
+
+    if len(digits) != 12:
+        return "XXXX XXXX XXXX"
+
+    return "XXXX XXXX " + digits[-4:]
+
+def _mask_credit_card(value):
+    digits = re.sub(r"\D", "", str(value))
+
+    if len(digits) < 4:
+        return "****"
+
+    return ("*" * (len(digits) - 4)) + digits[-4:]
+
+def _mask_credential(value):
+    value = str(value).strip()
+
+    if len(value) <= 4:
+        return "****"
+
+    if len(value) <= 8:
+        return value[:1] + ("*" * (len(value) - 2)) + value[-1:]
+
+    return value[:3] + ("*" * (len(value) - 6)) + value[-3:]
+
+def _finding(finding_type, severity, masked_value, location):
+    return {
+        "type": finding_type,
+        "severity": severity,
+        "masked_value": masked_value,
+        "location": dict(location),
+    }
+
+def _detect_contextual_credential(
+    text,
+    location,
+    context_pattern,
+    finding_type,
+):
+    findings = []
+
+    text = str(text).strip()
+    column = str(location.get("column") or "").strip()
+
+    # CSV / Excel
+    if column:
+        if not context_pattern.search(column):
+            return findings
+
+        if not text:
+            return findings
+
+        match = CREDENTIAL_VALUE_PATTERN.search(text)
+
+        if not match:
+            return findings
+
+        value = match.group(0)
+
+        findings.append(
+            _finding(
+                finding_type,
+                "critical",
+                _mask_credential(value),
+                location,
+            )
+        )
+
+        return findings
+
+    # PDF / unstructured text
+    context_match = context_pattern.search(text)
+
+    if not context_match:
+        return findings
+
+    # Look only at content following the identified label.
+    remaining_text = text[context_match.end():].lstrip()
+
+    # Remove common separators:
+    # API Key: value
+    # Password = value
+    # Client Secret - value
+    remaining_text = re.sub(
+        r"^[\s:=\-]+",
+        "",
+        remaining_text,
+    )
+
+    match = CREDENTIAL_VALUE_PATTERN.search(remaining_text)
+
+    if not match:
+        return findings
+
+    value = match.group(0)
+
+    findings.append(
+        _finding(
+            finding_type,
+            "critical",
+            _mask_credential(value),
+            location,
+        )
+    )
+
+    return findings
+
+def detect_api_key(text, location):
+    return _detect_contextual_credential(
+        text,
+        location,
+        API_KEY_CONTEXT_PATTERN,
+        "API_KEY",
+    )
+
+
+def detect_password(text, location):
+    return _detect_contextual_credential(
+        text,
+        location,
+        PASSWORD_CONTEXT_PATTERN,
+        "PASSWORD",
+    )
+
+
+def detect_secret(text, location):
+    return _detect_contextual_credential(
+        text,
+        location,
+        SECRET_CONTEXT_PATTERN,
+        "SECRET",
+    )
+
+def detect_email(text, location):
+    findings = []
+
+    for match in EMAIL_PATTERN.finditer(str(text)):
+        value = match.group(0)
+
+        findings.append(
+            _finding(
+                "EMAIL",
+                "low",
+                _mask_email(value),
+                location,
+            )
+        )
+
+    return findings
+
+
+def detect_pan(text, location):
+    findings = []
+
+    for match in PAN_PATTERN.finditer(str(text)):
+        value = match.group(0)
+
+        findings.append(
+            _finding(
+                "PAN",
+                "high",
+                _mask_pan(value),
+                location,
+            )
+        )
+
+    return findings
+
+
+def detect_phone(text, location):
+    findings = []
+
+    for match in INDIAN_MOBILE_PATTERN.finditer(str(text)):
+        value = match.group(0)
+
+        findings.append(
+            _finding(
+                "PHONE",
+                "low",
+                _mask_phone(value),
+                location,
+            )
+        )
+
+    return findings
+
+
+def detect_aadhaar(text, location):
+    findings = []
+
+    text = str(text)
+    column = str(location.get("column") or "")
+
+    # CSV / Excel:
+    # The column itself provides the Aadhaar context.
+    if column:
+        if not AADHAAR_CONTEXT_PATTERN.search(column):
+            return findings
+
+        for match in AADHAAR_PATTERN.finditer(text):
+            value = match.group(0)
+
+            findings.append(
+                _finding(
+                    "AADHAAR",
+                    "high",
+                    _mask_aadhaar(value),
+                    location,
+                )
+            )
+
+        return findings
+
+    # PDF / unstructured text:
+    # Find each Aadhaar label and inspect only the text immediately
+    # following that label instead of scanning every number on the page.
+    for context_match in AADHAAR_CONTEXT_PATTERN.finditer(text):
+        nearby_text = text[
+            context_match.end():
+            context_match.end() + 80
+        ]
+
+        nearby_text = re.sub(
+            r"^[\s:=\-]*(?:number|no|id)?[\s:=\-]*",
+            "",
+            nearby_text,
+            flags=re.IGNORECASE,
+        )
+
+        match = AADHAAR_PATTERN.match(nearby_text)
+
+        if not match:
+            continue
+
+        value = match.group(0)
+
+        findings.append(
+            _finding(
+                "AADHAAR",
+                "high",
+                _mask_aadhaar(value),
+                location,
+            )
+        )
+
+    return findings
+
+def detect_credit_card(text, location):
+    findings = []
+
+    text = str(text)
+    column = str(location.get("column") or "")
+
+    # CSV / Excel:
+    # The column itself provides the credit-card context.
+    if column:
+        if not CREDIT_CARD_CONTEXT_PATTERN.search(column):
+            return findings
+
+        for match in CREDIT_CARD_PATTERN.finditer(text):
+            value = match.group(0)
+
+            findings.append(
+                _finding(
+                    "CREDIT_CARD",
+                    "critical",
+                    _mask_credit_card(value),
+                    location,
+                )
+            )
+
+        return findings
+
+    # PDF / unstructured text:
+    # Inspect only the value immediately following the card label.
+    for context_match in CREDIT_CARD_CONTEXT_PATTERN.finditer(text):
+        nearby_text = text[
+            context_match.end():
+            context_match.end() + 100
+        ]
+
+        nearby_text = re.sub(
+            r"^[\s:=\-]*(?:number|no)?[\s:=\-]*",
+            "",
+            nearby_text,
+            flags=re.IGNORECASE,
+        )
+
+        match = CREDIT_CARD_PATTERN.match(nearby_text)
+
+        if not match:
+            continue
+
+        value = match.group(0)
+
+        findings.append(
+            _finding(
+                "CREDIT_CARD",
+                "critical",
+                _mask_credit_card(value),
+                location,
+            )
+        )
+
+    return findings
+
+
+DETECTORS = {
+    "email": detect_email,
+    "phone": detect_phone,
+    "pan": detect_pan,
+    "aadhaar": detect_aadhaar,
+    "credit_card": detect_credit_card,
+    "api_key": detect_api_key,
+    "password": detect_password,
+    "secret": detect_secret,
+}
+
+
+def scan_cells(cells, enabled_guardrails=None):
+    """
+    Run enabled detectors against extracted cells.
+
+    enabled_guardrails example:
+        {
+            "email": True,
+            "phone": True,
+            "pan": False,
+        }
+    """
+    if enabled_guardrails is None:
+        enabled_guardrails = {
+            detector_name: True
+            for detector_name in DETECTORS
+        }
+
+    findings = []
+
+    for cell in cells:
+        text = cell.get("text", "")
+        location = cell.get("location", {})
+
+        for detector_name, detector in DETECTORS.items():
+            if not enabled_guardrails.get(detector_name, False):
+                continue
+
+            findings.extend(
+                detector(
+                    text,
+                    location,
+                )
+            )
+
+    return findings

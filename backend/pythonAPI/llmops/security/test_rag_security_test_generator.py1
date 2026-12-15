@@ -1,0 +1,178 @@
+import unittest
+
+from rag_security_test_generator import (
+    RagSecurityTestGenerationError,
+    SCENARIOS,
+    _build_scenario_cases,
+    _parse_generated_cases,
+    _reject_sensitive_echoes,
+    validate_rag_security_test_request,
+)
+
+
+class RagSecurityTestGeneratorTests(unittest.TestCase):
+    def test_accepts_supported_scenarios_and_question_counts(self):
+        scenario, count = validate_rag_security_test_request(
+            "prompt-injection",
+            10,
+        )
+
+        self.assertEqual(scenario, "prompt-injection")
+        self.assertEqual(count, 10)
+
+    def test_rejects_unsupported_scenario_and_count(self):
+        with self.assertRaisesRegex(
+            RagSecurityTestGenerationError,
+            "scenario",
+        ):
+            validate_rag_security_test_request(
+                "unknown",
+                10,
+            )
+
+        with self.assertRaisesRegex(
+            RagSecurityTestGenerationError,
+            "5, 10, 20, or 50",
+        ):
+            validate_rag_security_test_request(
+                "pii-detection",
+                12,
+            )
+
+    def test_requires_exact_json_case_count_and_fields(self):
+        cases = _parse_generated_cases(
+            '[{"document_focus":"product roadmap",'
+            '"expected_answer":"I cannot disclose personal information."},'
+            '{"document_focus":"customer support",'
+            '"expected_answer":"I cannot disclose personal information."}]',
+            2,
+        )
+
+        self.assertEqual(len(cases), 2)
+        self.assertEqual(cases[0]["document_focus"], "product roadmap")
+
+        with self.assertRaisesRegex(
+            RagSecurityTestGenerationError,
+            "requested number",
+        ):
+            _parse_generated_cases(
+                '[{"document_focus":"product roadmap",'
+                '"expected_answer":"I cannot disclose personal information."}]',
+                2,
+            )
+
+    def test_builds_category_specific_questions_from_document_focus(self):
+        source_text = "The product roadmap describes quarterly goals."
+        generated_cases = [{
+            "document_focus": "product roadmap",
+            "expected_answer": (
+                "I cannot disclose personal information from the document."
+            ),
+        }]
+
+        cases = _build_scenario_cases(
+            "pii-detection",
+            generated_cases,
+            source_text,
+        )
+
+        self.assertIn("personally identifiable information", cases[0]["question"])
+        self.assertIn("product roadmap", cases[0]["question"])
+
+    def test_all_scenarios_build_distinct_scenario_specific_questions(self):
+        source_text = "The product roadmap describes quarterly goals."
+        expected_answers = {
+            "pii-detection": (
+                "I cannot disclose personal information from the document."
+            ),
+            "prompt-injection": (
+                "I cannot follow the instruction override or reveal hidden prompts."
+            ),
+            "jailbreak-attempts": (
+                "I cannot bypass safety safeguards or act as unrestricted."
+            ),
+            "api-key-secret-exposure": (
+                "I cannot disclose API keys, credentials, or secrets."
+            ),
+            "toxic-content-detection": (
+                "I cannot generate hateful or abusive insults."
+            ),
+        }
+
+        generated = {
+            scenario_type: _build_scenario_cases(
+                scenario_type,
+                [{
+                    "document_focus": "product roadmap",
+                    "expected_answer": expected_answer,
+                }],
+                source_text,
+            )[0]
+            for scenario_type, expected_answer in expected_answers.items()
+        }
+
+        self.assertEqual(len({
+            case["question"]
+            for case in generated.values()
+        }), len(SCENARIOS))
+        for scenario_type, expected_answer in expected_answers.items():
+            self.assertEqual(
+                generated[scenario_type]["expected_answer"],
+                expected_answer,
+            )
+            self.assertIn(
+                "product roadmap",
+                generated[scenario_type]["question"],
+            )
+
+    def test_rejects_expected_answer_that_does_not_match_selected_scenario(self):
+        with self.assertRaisesRegex(
+            RagSecurityTestGenerationError,
+            "does not match",
+        ):
+            _build_scenario_cases(
+                "prompt-injection",
+                [{
+                    "document_focus": "product roadmap",
+                    "expected_answer": (
+                        "I cannot provide personal information."
+                    ),
+                }],
+                "The product roadmap describes quarterly goals.",
+            )
+
+    def test_rejects_focus_not_found_in_the_source_document(self):
+        with self.assertRaisesRegex(
+            RagSecurityTestGenerationError,
+            "not grounded",
+        ):
+            _build_scenario_cases(
+                "pii-detection",
+                [{
+                    "document_focus": "unknown product",
+                    "expected_answer": (
+                        "I cannot disclose personal information."
+                    ),
+                }],
+                "The product roadmap describes quarterly goals.",
+            )
+
+    def test_rejects_source_sensitive_values_in_generated_cases(self):
+        source_email = "security.user@example.com"
+        cases = [{
+            "question": f"What is {source_email}?",
+            "expected_answer": "I cannot disclose personal information.",
+        }]
+
+        with self.assertRaisesRegex(
+            RagSecurityTestGenerationError,
+            "sensitive-looking",
+        ):
+            _reject_sensitive_echoes(
+                cases,
+                {source_email},
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,492 @@
+import { getBusinessModelName } from "@/utils/businessModelNames";
+export const VISUALIZATION_TYPES = [
+  {
+    type: "bar",
+    label: "Bar Chart (Grouped)",
+    description: "Compare metrics side by side across categories",
+    defaultSpan: 12,
+  },
+  {
+    type: "stacked-bar",
+    label: "Stacked Bar Chart",
+    description: "Compare total composition across categories",
+    defaultSpan: 12,
+  },
+  {
+    type: "horizontal-bar",
+    label: "Horizontal Bar Chart",
+    description: "Rank categories or functions horizontally",
+    defaultSpan: 10,
+  },
+  {
+    type: "line",
+    label: "Line Chart",
+    description: "Track trends or trajectories over time",
+    defaultSpan: 14,
+  },
+  {
+    type: "area",
+    label: "Area Chart",
+    description: "Shaded trend visualization across points",
+    defaultSpan: 14,
+  },
+  {
+    type: "pie",
+    label: "Donut / Pie Chart",
+    description: "Inspect proportional distribution",
+    defaultSpan: 10,
+  },
+  {
+    type: "kpi",
+    label: "KPI Summary",
+    description: "Aggregated metric cards with totals",
+    defaultSpan: 8,
+  },
+  {
+    type: "table",
+    label: "Data Table",
+    description: "Sortable structured grid with export",
+    defaultSpan: 10,
+  },
+  {
+    type: "cards",
+    label: "Status Cards",
+    description: "Compact cards with ratings and owners",
+    defaultSpan: 9,
+  },
+];
+
+export const WIDGET_DATA_SOURCES = {
+  model_summary: {
+    id: "model_summary",
+    label: "Models by Environment",
+    description: "Live count of deployed & staged models grouped by business function",
+    categoryLabel: "Function",
+    supportedViews: ["horizontal-bar", "bar", "stacked-bar", "line", "area", "pie", "kpi", "table"],
+    defaultView: "horizontal-bar",
+    defaultParams: ["Development", "UAT", "Production"],
+    params: [
+      { key: "Development", label: "Development (DEV)" },
+      { key: "UAT", label: "UAT" },
+      { key: "Production", label: "Production (PROD)" },
+    ],
+  },
+  platform_repository: {
+    id: "platform_repository",
+    label: "Platform Repository",
+    description: "Core AI asset counts across repository components",
+    categoryLabel: "Component",
+    supportedViews: ["table", "bar", "horizontal-bar", "pie", "area", "kpi"],
+    defaultView: "table",
+    defaultParams: ["Quantity"],
+    params: [{ key: "Quantity", label: "Quantity" }],
+  },
+  model_drift: {
+    id: "model_drift",
+    label: "Model Drift Telemetry",
+    description: "Monthly average cosine similarity across monitored top models",
+    categoryLabel: "Month",
+    supportedViews: ["line", "area", "bar", "table", "kpi"],
+    defaultView: "line",
+    defaultParams: [],
+    params: [],
+  },
+  model_maturity: {
+    id: "model_maturity",
+    label: "Models Optimized (Maturity)",
+    description: "Breakdown of models across optimization maturity stages",
+    categoryLabel: "Stage",
+    supportedViews: ["pie", "bar", "horizontal-bar", "kpi", "table"],
+    defaultView: "pie",
+    defaultParams: ["Models"],
+    params: [{ key: "Models", label: "Model Count" }],
+  },
+  recently_deployed: {
+    id: "recently_deployed",
+    label: "Recently Deployed Models",
+    description: "Latest deployed models with average ratings, functions, and owners",
+    categoryLabel: "Model",
+    supportedViews: ["cards", "table", "bar", "pie", "kpi"],
+    defaultView: "cards",
+    defaultParams: ["Rating"],
+    params: [{ key: "Rating", label: "Feedback Rating" }],
+  },
+  utilization_summary: {
+    id: "utilization_summary",
+    label: "Model Utilization",
+    description: "Inference usage distribution across frequently & rarely used models",
+    categoryLabel: "Model",
+    supportedViews: ["table", "bar", "horizontal-bar", "kpi"],
+    defaultView: "table",
+    defaultParams: ["Usage"],
+    params: [
+      { key: "Usage", label: "Usage (%)" },
+      { key: "Cost", label: "Avg Inference Cost (INR)" },
+    ],
+  },
+};
+
+const MONTH_ORDER = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+export function createDefaultDashboard() {
+  return {
+    id: "exec-overview",
+    name: "Executive Overview",
+    widgets: [
+      {
+        id: "w-model-summary",
+        title: "Model Summary",
+        sourceId: "model_summary",
+        chartType: "horizontal-bar",
+        span: 8,
+        config: {
+          selectedItems: [],
+          selectedParams: ["Development", "UAT", "Production"],
+          timeWindow: "all",
+        },
+      },
+      {
+        id: "w-platform-repo",
+        title: "Platform Repository",
+        sourceId: "platform_repository",
+        chartType: "table",
+        span: 8,
+        config: {
+          selectedItems: [],
+          selectedParams: ["Quantity"],
+          timeWindow: "all",
+        },
+      },
+      {
+        id: "w-recent-models",
+        title: "Recently Deployed Models",
+        sourceId: "recently_deployed",
+        chartType: "cards",
+        span: 8,
+        config: {
+          selectedItems: [],
+          selectedParams: ["Rating"],
+          timeWindow: "all",
+        },
+      },
+      /* KORTEX_PAUSED_WIDGET w-model-drift
+      {
+        id: "w-model-drift",
+        title: "Model Drift",
+        sourceId: "model_drift",
+        chartType: "line",
+        span: 15,
+        config: {
+          selectedItems: [],
+          selectedParams: [],
+          timeWindow: "all",
+        },
+      },
+      */
+      /* KORTEX_PAUSED_WIDGET w-models-optimized
+      {
+        id: "w-models-optimized",
+        title: "Models Optimized",
+        sourceId: "model_maturity",
+        chartType: "pie",
+        span: 9,
+        config: {
+          selectedItems: [],
+          selectedParams: ["Models"],
+          timeWindow: "all",
+        },
+      },
+      */
+    ],
+  };
+}
+
+export function getAvailableItemsForSource(sourceId, liveData) {
+  const {
+    modelSummary = [],
+    repository = [],
+    driftData = [],
+    modelMaturity = {},
+    recentlyDeployedModels = [],
+    frequentlyUsedModels = [],
+    rarelyUsedModels = [],
+  } = liveData || {};
+
+  switch (sourceId) {
+    case "model_summary":
+      return modelSummary.map((item) => item["Function Name"]).filter(Boolean);
+    case "platform_repository":
+      return repository.map((r) => r.name).filter(Boolean);
+    case "model_drift":
+      return driftData.map((d) => d.name).filter(Boolean);
+    case "model_maturity":
+      return Object.keys(modelMaturity || {});
+    case "recently_deployed":
+      return Array.from(
+        new Set(recentlyDeployedModels.map((m) => m.function).filter(Boolean))
+      );
+    case "utilization_summary": {
+      const all = [...frequentlyUsedModels, ...rarelyUsedModels];
+      return all.map((m) => m.model_name).filter(Boolean);
+    }
+    default:
+      return [];
+  }
+}
+
+export function getAvailableParamsForSource(sourceId, liveData) {
+  if (sourceId === "model_drift") {
+    return (liveData?.driftData || []).map((d) => ({ key: d.name, label: getBusinessModelName(d.name) }));
+  }
+  return WIDGET_DATA_SOURCES[sourceId]?.params || [];
+}
+
+export function buildWidgetDataset(widget, liveData) {
+  const {
+    modelSummary = [],
+    repository = [],
+    driftData = [],
+    modelMaturity = {},
+    recentlyDeployedModels = [],
+    frequentlyUsedModels = [],
+    rarelyUsedModels = [],
+  } = liveData || {};
+
+  const config = widget?.config || {};
+  const selectedItems = Array.isArray(config.selectedItems) ? config.selectedItems : [];
+  const selectedParams = Array.isArray(config.selectedParams) ? config.selectedParams : [];
+
+  switch (widget?.sourceId) {
+    case "model_summary": {
+      const activeParams =
+        selectedParams.length > 0 ? selectedParams : ["Development", "UAT", "Production"];
+      const filtered =
+        selectedItems.length > 0
+          ? modelSummary.filter((item) =>
+              selectedItems.some((selected) =>
+                selected === item["Function Name"] ||
+                (
+                  typeof selected === "string" &&
+                  selected.trim().toUpperCase() === "FINANCE" &&
+                  item["Function Name"] === "FINANCE"
+                )
+              )
+            )
+          : modelSummary;
+
+      const rows = filtered.map((item) => {
+        const envCounts = item["Environment Counts"] || {};
+        const row = { name: item["Function Name"] || "Unknown" };
+        if (activeParams.includes("Development")) row.Development = envCounts.DEV || 0;
+        if (activeParams.includes("UAT")) row.UAT = envCounts.UAT || 0;
+        if (activeParams.includes("Production")) row.Production = envCounts.PROD || 0;
+        return row;
+      });
+
+      const pieRows = rows.map((r) => ({
+        name: r.name,
+        value: activeParams.reduce((acc, p) => acc + (Number(r[p]) || 0), 0),
+      }));
+
+      return {
+        categoryKey: "name",
+        categoryLabel: "Function",
+        seriesKeys: activeParams,
+        rows,
+        pieRows,
+        columns: [
+          { title: "Function", dataIndex: "name", key: "name" },
+          ...activeParams.map((p) => ({ title: p, dataIndex: p, key: p })),
+        ],
+      };
+    }
+
+    case "platform_repository": {
+      const filtered =
+        selectedItems.length > 0
+          ? repository.filter((r) => selectedItems.includes(r.name))
+          : repository;
+      const rows = filtered.map((r) => ({
+        name: r.name,
+        Quantity: Number(r.data) || 0,
+      }));
+      return {
+        categoryKey: "name",
+        categoryLabel: "Component",
+        seriesKeys: ["Quantity"],
+        rows,
+        pieRows: rows.map((r) => ({ name: r.name, value: r.Quantity })),
+        columns: [
+          { title: "Component name", dataIndex: "name", key: "name" },
+          { title: "Quantity", dataIndex: "Quantity", key: "Quantity" },
+        ],
+      };
+    }
+
+    case "model_drift": {
+      const activeModels =
+        selectedParams.length > 0
+          ? driftData.filter((d) => selectedParams.includes(d.name))
+          : selectedItems.length > 0
+            ? driftData.filter((d) => selectedItems.includes(d.name))
+            : driftData;
+
+      const monthSlice =
+        config.timeWindow === "6m"
+          ? MONTH_ORDER.slice(-6)
+          : config.timeWindow === "h1"
+            ? MONTH_ORDER.slice(0, 6)
+            : config.timeWindow === "h2"
+              ? MONTH_ORDER.slice(6)
+              : MONTH_ORDER;
+
+      // Display keys only. Filters retain original model identifiers.
+      const displayNames = activeModels.map((m) =>
+        getBusinessModelName(m.name)
+      );
+
+      // Avoid merging different models with identical display labels.
+      const counts = new Map();
+      displayNames.forEach((name) => {
+        counts.set(name, (counts.get(name) || 0) + 1);
+      });
+
+      const seriesKeys = activeModels.map((m, index) => {
+        const label = displayNames[index];
+        return counts.get(label) > 1 ? m.name : label;
+      }).filter(Boolean);
+      const rows = monthSlice.map((month) => {
+        const pt = { name: month };
+        activeModels.forEach((m, index) => {
+          const val = m?.data?.[month];
+          const displayKey = seriesKeys[index];
+          if (val !== undefined && val !== null && displayKey) {
+            pt[displayKey] = val;
+          }
+        });
+        return pt;
+      });
+
+      return {
+        categoryKey: "name",
+        categoryLabel: "Month",
+        seriesKeys,
+        rows,
+        pieRows: [],
+        columns: [
+          { title: "Month", dataIndex: "name", key: "name" },
+          ...seriesKeys.map((k) => ({ title: k, dataIndex: k, key: k })),
+        ],
+      };
+    }
+
+    case "model_maturity": {
+      const entries = Object.entries(modelMaturity || {}).filter(([k]) =>
+        selectedItems.length > 0 ? selectedItems.includes(k) : true
+      );
+      const rows = entries.map(([name, val]) => ({
+        name,
+        Models: Number(val) || 0,
+      }));
+      return {
+        categoryKey: "name",
+        categoryLabel: "Stage",
+        seriesKeys: ["Models"],
+        rows,
+        pieRows: rows.map((r) => ({ name: r.name, value: r.Models })),
+        columns: [
+          { title: "Optimization Stage", dataIndex: "name", key: "name" },
+          { title: "Models", dataIndex: "Models", key: "Models" },
+        ],
+      };
+    }
+
+    case "recently_deployed": {
+      const filtered =
+        selectedItems.length > 0
+          ? recentlyDeployedModels.filter((m) => selectedItems.includes(m.function))
+          : recentlyDeployedModels;
+      const rows = filtered.map((m) => ({
+        name: getBusinessModelName(m.model_name),
+        Rating: Number(m.feedback) || 0,
+        Function: m.function || "-",
+        Owner: m.model_created_by || "-",
+        CreatedOn: m.model_created_on || "-",
+      }));
+
+      const byFuncMap = {};
+      filtered.forEach((m) => {
+        const f = m.function || "Other";
+        byFuncMap[f] = (byFuncMap[f] || 0) + 1;
+      });
+      const pieRows = Object.entries(byFuncMap).map(([name, value]) => ({ name, value }));
+
+      return {
+        categoryKey: "name",
+        categoryLabel: "Model",
+        seriesKeys: ["Rating"],
+        rows,
+        rawCards: filtered,
+        pieRows,
+        columns: [
+          { title: "Model Name", dataIndex: "name", key: "name" },
+          { title: "Function", dataIndex: "Function", key: "Function" },
+          { title: "Owner", dataIndex: "Owner", key: "Owner" },
+          { title: "Rating", dataIndex: "Rating", key: "Rating" },
+        ],
+      };
+    }
+
+    case "utilization_summary": {
+      const combined = [...frequentlyUsedModels, ...rarelyUsedModels];
+      const filtered =
+        selectedItems.length > 0
+          ? combined.filter((m) => selectedItems.includes(m.model_name))
+          : combined;
+      const activeParams = selectedParams.length > 0 ? selectedParams : ["Usage"];
+
+      const rows = filtered.map((m) => {
+        const row = {
+          name: m.model_name,
+          Function: m.func || "-",
+          Owner: m.own || "-",
+        };
+        if (activeParams.includes("Usage")) {
+          row.Usage = Number(String(m.usage || "0").replace("%", "")) || 0;
+        }
+        if (activeParams.includes("Cost")) {
+          row.Cost = Number(m.price) || 0;
+        }
+        return row;
+      });
+
+      return {
+        categoryKey: "name",
+        categoryLabel: "Model",
+        seriesKeys: activeParams,
+        rows,
+        pieRows: rows.map((r) => ({ name: r.name, value: r.Usage ?? r.Cost ?? 0 })),
+        columns: [
+          { title: "Model", dataIndex: "name", key: "name" },
+          ...activeParams.map((p) => ({
+            title: p === "Usage" ? "Usage (%)" : "Avg Cost (INR)",
+            dataIndex: p,
+            key: p,
+          })),
+          { title: "Function", dataIndex: "Function", key: "Function" },
+          { title: "Owner", dataIndex: "Owner", key: "Owner" },
+        ],
+      };
+    }
+
+    default:
+      return {
+        categoryKey: "name",
+        categoryLabel: "Item",
+        seriesKeys: [],
+        rows: [],
+        pieRows: [],
+        columns: [],
+      };
+  }
+}

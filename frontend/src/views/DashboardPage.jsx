@@ -1,0 +1,980 @@
+import React, { useEffect, useMemo, useState } from "react";
+import axios from "axios";
+import { useRouter } from "next/router";
+import { API_ENDPOINTS } from "@/api/endpoints";
+import {
+  Area,
+  CartesianGrid,
+  ComposedChart,
+  Legend,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip as ChartTooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+
+import { Card, Col, Empty, Row, Table, Tabs, message } from "antd";
+import {
+  dashboard,
+  feedback,
+  getModelSummary,
+  utilizationTable,
+} from "@/api/apiService";
+import { useTabPermission } from "@/utils/permissions";
+import { LoadingSpinner } from "@/components/atoms/LoadingSpinner";
+import { NoPermissionsState } from "@/components/atoms/NoPermissionsState";
+import { PageHeroBanner } from "@/components/molecules/PageHeroBanner";
+import { createDefaultDashboard } from "@/utils/widgetRegistry";
+import { getBusinessModelName } from "@/utils/businessModelNames";
+import { DashboardToolbar } from "@/components/organisms/DashboardToolbar";
+import { DashboardWidgetCard } from "@/components/organisms/DashboardWidgetCard";
+import { WidgetBuilderModal } from "@/components/organisms/WidgetBuilderModal";
+
+// Preserved verbatim from llmopsv5/pages/dashboard.js
+const tableFields = [
+  { func: "HR", own: "Sai", price: 1.33 },
+  { func: "HR", own: "Raghav", price: 1.9 },
+  { func: "MARKETING", own: "Karthik", price: 1.47 },
+  { func: "SALES", own: "Ankit", price: 2.44 },
+  { func: "FINANCE", own: "Sai", price: 1.99 },
+];
+
+const STORAGE_KEY = "kortex_custom_dashboards_v2";
+
+
+// KORTEX_OVERVIEW_FINOPS_V1
+const FINOPS_MONTHS = [
+  "2026-04", "2026-05", "2026-06", "2026-07",
+  "2026-08", "2026-09", "2026-10", "2026-11",
+];
+
+// KORTEX_FORECAST_V7
+const FINOPS_RATE = 2.2;
+
+const FINOPS_FORECAST_MONTHS = [
+  "2026-12",
+  "2027-01",
+  "2027-02",
+  "2027-03",
+];
+
+const FINOPS_CHART_MONTHS = [
+  ...FINOPS_MONTHS,
+  ...FINOPS_FORECAST_MONTHS,
+];
+
+// KORTEX_DASHBOARD_FUNNEL_V1
+// Presentation assumptions, not calibrated confidence intervals.
+const DASHBOARD_FORECAST_RANGE_RATIOS = [
+  0.08, 0.12, 0.17, 0.23,
+];
+
+const finopsMonthLabel = (month) => {
+  const [year, number] = month.split("-");
+  const names = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+  ];
+  return `${names[Number(number) - 1]}'${year.slice(-2)}`;
+};
+
+const finopsCurrency = (value) =>
+  new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    maximumFractionDigits: 2,
+  }).format(value);
+
+function OverviewFinopsChart({ models, loading, error }) {
+  const router = useRouter();
+
+  const rows = FINOPS_CHART_MONTHS.map((month) => {
+    const row = { month: finopsMonthLabel(month) };
+
+    models.forEach((model) => {
+      const name = model.model_name;
+
+      // Original historical data key.
+      row[name] = FINOPS_MONTHS.includes(month)
+        ? model.history?.[month] ?? null
+        : null;
+
+      // Separate forecast series.
+      row[`${name}_forecast`] =
+        month === "2026-11"
+          ? model.history?.["2026-11"] ?? null
+          : FINOPS_FORECAST_MONTHS.includes(month)
+          ? model.forecast?.[month] ?? null
+          : null;
+
+      // Indicative forecast funnel, in the same INR units.
+      const forecastIndex =
+        FINOPS_FORECAST_MONTHS.indexOf(month);
+
+      const predicted =
+        forecastIndex >= 0
+          ? model.forecast?.[month] ?? null
+          : null;
+
+      if (month === "2026-11") {
+        const actual = model.history?.["2026-11"] ?? null;
+        row[`${name}_band`] =
+          actual == null ? null : [actual, actual];
+      } else if (
+        forecastIndex >= 0 &&
+        predicted != null &&
+        Number.isFinite(predicted)
+      ) {
+        const ratio =
+          DASHBOARD_FORECAST_RANGE_RATIOS[forecastIndex];
+
+        row[`${name}_band`] = [
+          Math.max(0, predicted * (1 - ratio)),
+          predicted * (1 + ratio),
+        ];
+      } else {
+        row[`${name}_band`] = null;
+      }
+    });
+
+    return row;
+  });
+
+  return (
+    <Card
+      size="small"
+      title="Frequently Used Models: Cost Trends"
+      style={{
+        height: "100%",
+        cursor: "pointer",
+      }}
+      hoverable
+      onClick={() => router.push("/finops")}
+    >
+      {loading ? (
+        <LoadingSpinner tip="Loading FinOps expenditure..." />
+      ) : error ? (
+        <Empty description={error} />
+      ) : models.length !== 2 ? (
+        <Empty description="Two models with FinOps history are required." />
+      ) : (
+        <>
+          <div style={{ fontSize: 12, marginBottom: 8, opacity: 0.75 }}>
+            Monthly expenditure and four-month forecast (INR), Apr 2026-Mar 2027
+            <div style={{ fontSize: 11, opacity: 0.7, marginTop: 4 }}>
+              Shaded areas show indicative forecast ranges, not
+              statistically calibrated confidence intervals.
+            </div>
+          </div>
+
+
+          <div style={{ width: "100%", height: 380 }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart
+                data={rows}
+                margin={{ top: 12, right: 20, left: 28, bottom: 38 }}
+              >
+                <CartesianGrid
+                  strokeDasharray="3 3"
+                  opacity={0.35}
+                />
+
+                <XAxis
+                  dataKey="month"
+                  type="category"
+                  interval={0}
+                  minTickGap={0}
+                  tick={{ fontSize: 10 }}
+                  label={{
+                    value: "Time Period",
+                    position: "insideBottom",
+                    offset: -12,
+                    fontSize: 12,
+                  }}
+                />
+
+                <YAxis
+                  width={80}
+                  tick={{ fontSize: 10 }}
+                  label={{
+                    value: "Cost (₹)",
+                    angle: -90,
+                    position: "insideLeft",
+                    offset: -5,
+                    fontSize: 12,
+                  }}
+                  tickFormatter={(value) =>
+                    Number(value).toLocaleString("en-IN", {
+                      notation: "compact",
+                      maximumFractionDigits: 1,
+                    })
+                  }
+                />
+
+                <ChartTooltip
+                  formatter={(value, name) => [
+                    value == null ? "N/A" : finopsCurrency(value),
+                    name,
+                  ]}
+                />
+
+                <Legend wrapperStyle={{ fontSize: 11 }} />
+
+                {models.flatMap((model, index) => {
+                  const color =
+                    index === 0 ? "#00338D" : "#00A3A1";
+
+                  const displayName =
+                    getBusinessModelName(model.model_name);
+
+                  return [
+                    <Area
+                      key={`${model.model_name}-band`}
+                      type="monotone"
+                      dataKey={`${model.model_name}_band`}
+                      name={`${displayName} - Indicative Range`}
+                      fill={color}
+                      fillOpacity={0.10}
+                      stroke="none"
+                      legendType="none"
+                      tooltipType="none"
+                      isAnimationActive={false}
+                    />,
+                    <Line
+                      key={`${model.model_name}-historical`}
+                      type="monotone"
+                      dataKey={model.model_name}
+                      name={`${displayName} - Historical`}
+                      stroke={color}
+                      strokeWidth={2.5}
+                      dot={{ r: 2 }}
+                      activeDot={{ r: 5 }}
+                      connectNulls={false}
+                      isAnimationActive={false}
+                    />,
+                    <Line
+                      key={`${model.model_name}-forecast`}
+                      type="monotone"
+                      dataKey={`${model.model_name}_forecast`}
+                      name={`${displayName} - Forecast`}
+                      stroke={color}
+                      strokeWidth={2.5}
+                      strokeDasharray="6 5"
+                      dot={{ r: 3 }}
+                      activeDot={{ r: 5 }}
+                      connectNulls={false}
+                      isAnimationActive={false}
+                    />
+                  ];
+                })}
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+        </>
+      )}
+    </Card>
+  );
+}
+
+export function DashboardPage({ user_id }) {
+  const { hasPage, isLoading: permLoading } = useTabPermission(0, user_id);
+  const [tab, setTab] = useState("1");
+
+  // Live API states
+  const [frequentlyUsedModels, setFrequentlyUsedModels] = useState([]);
+  // KORTEX_UTILIZATION_CLEANUP_V3
+  const [finopsDatabaseRows, setFinopsDatabaseRows] = useState([]);
+  const [overviewFinopsModels, setOverviewFinopsModels] = useState([]);
+  const [overviewFinopsLoading, setOverviewFinopsLoading] = useState(true);
+  const [overviewFinopsError, setOverviewFinopsError] = useState("");
+
+  const [rarelyUsedModels, setRarelyUsedModels] = useState([]);
+  const [recentlyDeployedModels, setRecentlyDeployedModels] = useState([]);
+  const [modelMaturity, setModelMaturity] = useState({});
+  const [repository, setRepository] = useState([]);
+  const [driftData, setDriftData] = useState([]);
+  const [modelSummary, setModelSummary] = useState([]);
+
+  // Widget Builder Workspace states
+  const [dashboards, setDashboards] = useState(() => [createDefaultDashboard()]);
+  const [activeDashboardId, setActiveDashboardId] = useState("exec-overview");
+  const [editMode, setEditMode] = useState(false);
+  const [showLibrary, setShowLibrary] = useState(false);
+  const [builderOpen, setBuilderOpen] = useState(false);
+  const [editingWidget, setEditingWidget] = useState(null);
+  const [presetChartType, setPresetChartType] = useState(null);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed?.dashboards) && parsed.dashboards.length > 0) {
+          setDashboards(parsed.dashboards);
+          setActiveDashboardId(parsed.activeId || parsed.dashboards[0].id);
+        }
+      }
+    } catch {
+      // keep default
+    }
+  }, []);
+
+  const persistDashboards = (nextDashboards, nextActiveId) => {
+    setDashboards(nextDashboards);
+    if (nextActiveId) setActiveDashboardId(nextActiveId);
+    try {
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          dashboards: nextDashboards,
+          activeId: nextActiveId || activeDashboardId,
+        })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  useEffect(() => {
+    if (!user_id) return;
+
+    const userId = localStorage.getItem("userid")
+      ? parseInt(localStorage.getItem("userid"), 10)
+      : user_id;
+
+    dashboard(userId)
+      .then((res) => {
+        setModelMaturity(res.data?.model_maturity || {});
+        const arr = Object.entries(res.data?.platform_repository || {}).map(
+          ([key, value]) => ({
+            name: key,
+            data: value,
+          })
+        );
+        setRepository(arr);
+        const arr1 = Object.entries(res.data?.dashboard_top_model || {}).map(
+          ([key, value]) => ({
+            name: key,
+            data: value,
+          })
+        );
+        setDriftData(arr1);
+      })
+      .catch((e) => {
+        message.error(
+          e.message?.includes("403")
+            ? "No enough permissions for user!"
+            : e.message
+        );
+      });
+
+    getModelSummary()
+      .then((res) => {
+        setModelSummary(Array.isArray(res.data) ? res.data : []);
+      })
+      .catch(() => {});
+
+    utilizationTable()
+      .then((response) => {
+        const data = response.data || {};
+        setFrequentlyUsedModels(
+          (data.frequently_used_models || []).map((model, idx) => ({
+            model_name: model.model_name,
+            usage: `${model.usage.toFixed(2)}%`,
+            inference_cost: "N/A",
+            price: tableFields[idx]?.price,
+            func: tableFields[idx]?.func,
+            own: tableFields[idx]?.own,
+          }))
+        );
+        setRarelyUsedModels(
+          (data.rarely_used_models || []).map((model, idx) => ({
+            model_name: model.model_name,
+            usage: `${model.usage.toFixed(2)}%`,
+            inference_cost: "N/A",
+            price: tableFields[idx + 2]?.price,
+            func: tableFields[idx + 2]?.func,
+            own: tableFields[idx + 2]?.own,
+          }))
+        );
+      })
+      .catch((error) => {
+        message.error(
+          error.message?.includes("403")
+            ? "No enough permissions for user!"
+            : error.message
+        );
+      });
+
+    feedback()
+      .then((response) => {
+        const data = response.data || {};
+        const processedData = Object.entries(data).map(
+          ([modelName, modelData]) => ({
+            model_name: modelName,
+            feedback: modelData.average,
+            function: modelData.function,
+            model_created_by: modelData.model_created_by,
+            model_created_on: modelData.model_created_on,
+          })
+        );
+        const sortedData = processedData
+          .sort(
+            (a, b) =>
+              new Date(b.model_created_on) - new Date(a.model_created_on)
+          )
+          .slice(0, 7);
+        setRecentlyDeployedModels(sortedData);
+      })
+      .catch((error) => {
+        message.error(
+          error.message?.includes("403")
+            ? "No enough permissions for user!"
+            : error.message
+        );
+      });
+  }, [user_id]);
+
+
+  // Load FinOps history for the Overview chart.
+  useEffect(() => {
+    if (!user_id) return;
+
+    const controller = new AbortController();
+    let active = true;
+
+    const postFinops = (path, body) => {
+      const token = window.localStorage.getItem("token");
+      if (!token) throw new Error("Please sign in again.");
+
+      const base = API_ENDPOINTS.CALCULATE_DRIFT.replace(
+        /\/calc_drift$/,
+        ""
+      );
+
+      return axios.post(`${base}${path}`, body, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: controller.signal,
+        timeout: 15000,
+      });
+    };
+
+    async function load() {
+      setOverviewFinopsLoading(true);
+      setOverviewFinopsError("");
+
+      try {
+        const response = await postFinops(
+          "/finops/forecast/models",
+          {}
+        );
+
+        const available = response.data?.models || [];
+
+        if (!Array.isArray(available)) {
+          throw new Error("Invalid FinOps model response");
+        }
+
+        const results = [];
+
+        for (let i = 0; i < available.length; i += 4) {
+          if (controller.signal.aborted) return;
+
+          const batch = await Promise.allSettled(
+            available.slice(i, i + 4).map((model) =>
+              postFinops("/finops/forecast", {
+                model_name: model.model_name,
+                algorithm: "auto",
+              })
+            )
+          );
+
+          batch.forEach((item) => {
+            if (item.status === "fulfilled") {
+              results.push(item.value.data);
+            }
+          });
+        }
+
+        const mapped = results
+          .filter((item) => typeof item?.model_name === "string")
+          .map((item) => {
+            const history = {};
+            const forecast = {};
+
+            (item.historical || []).forEach((point) => {
+              if (
+                FINOPS_MONTHS.includes(point.month) &&
+                point.actual_cost != null &&
+                Number.isFinite(Number(point.actual_cost)) &&
+                Number(point.actual_cost) >= 0
+              ) {
+                history[point.month] =
+                  Number(point.actual_cost) * FINOPS_RATE;
+              }
+            });
+
+            (item.forecast || []).forEach((point) => {
+              if (
+                FINOPS_FORECAST_MONTHS.includes(point.month) &&
+                point.predicted_cost != null &&
+                Number.isFinite(Number(point.predicted_cost)) &&
+                Number(point.predicted_cost) >= 0
+              ) {
+                forecast[point.month] =
+                  Number(point.predicted_cost) * FINOPS_RATE;
+              }
+            });
+
+            return {
+              model_name: item.model_name,
+              history,
+              forecast,
+              availableMonths: Object.keys(history).length,
+            };
+          })
+          .filter((item) => item.availableMonths > 0);
+
+        if (active) setOverviewFinopsModels(mapped);
+      } catch (error) {
+        if (active && !controller.signal.aborted) {
+          setOverviewFinopsError(
+            error.response?.data?.error ||
+            error.message ||
+            "FinOps expenditure unavailable"
+          );
+        }
+      } finally {
+        if (active) setOverviewFinopsLoading(false);
+      }
+    }
+
+    load();
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [user_id]);
+
+  // Fetch model business function and cost/query
+  // directly from the FinOps database API.
+  useEffect(() => {
+    if (!user_id) return;
+
+    const controller = new AbortController();
+
+    async function loadFinopsDatabase() {
+      try {
+        const base = API_ENDPOINTS.CALCULATE_DRIFT.replace(
+          /\/calc_drift$/,
+          ""
+        );
+
+        const token = window.localStorage.getItem("token");
+
+        if (!token) {
+          throw new Error("Please sign in again.");
+        }
+
+        const response = await axios.get(
+          `${base}/finops_data`,
+          {
+            headers: {
+              Authorization: `Bearer ${token}`,
+            },
+            signal: controller.signal,
+            timeout: 15000,
+          }
+        );
+
+        if (!Array.isArray(response.data)) {
+          throw new Error("Invalid FinOps database response");
+        }
+
+        setFinopsDatabaseRows(response.data);
+
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          console.warn(
+            "FinOps database metadata unavailable:",
+            error.message
+          );
+          setFinopsDatabaseRows([]);
+        }
+      }
+    }
+
+    loadFinopsDatabase();
+
+    return () => controller.abort();
+  }, [user_id]);
+
+  const overviewSelectedModels = useMemo(() => {
+    const available = new Map(
+      overviewFinopsModels.map((model) => [
+        model.model_name,
+        model,
+      ])
+    );
+
+    const selected = [];
+    const used = new Set();
+
+    const add = (name, usageModel = null) => {
+      if (
+        !available.has(name) ||
+        used.has(name) ||
+        selected.length >= 2
+      ) return;
+
+      selected.push({
+        ...available.get(name),
+        usage: usageModel?.usage ?? "N/A",
+        fallback: !usageModel,
+      });
+
+      used.add(name);
+    };
+
+    // Prioritize actual frequently used models.
+    frequentlyUsedModels.forEach((model) => {
+      add(model.model_name, model);
+    });
+
+    // Fallback based on available history, not invented usage.
+    [...overviewFinopsModels]
+      .sort((a, b) =>
+        b.availableMonths - a.availableMonths ||
+        a.model_name.localeCompare(b.model_name)
+      )
+      .forEach((model) => add(model.model_name));
+
+    return selected.slice(0, 2);
+  }, [frequentlyUsedModels, overviewFinopsModels]);
+
+  const liveData = useMemo(
+    () => ({
+      modelSummary,
+      repository,
+      driftData,
+      modelMaturity,
+      recentlyDeployedModels,
+      frequentlyUsedModels,
+      rarelyUsedModels,
+    }),
+    [
+      modelSummary,
+      repository,
+      driftData,
+      modelMaturity,
+      recentlyDeployedModels,
+      frequentlyUsedModels,
+      rarelyUsedModels,
+    ]
+  );
+
+  const activeDashboard = useMemo(
+    () => dashboards.find((d) => d.id === activeDashboardId) || dashboards[0],
+    [dashboards, activeDashboardId]
+  );
+
+  const updateActiveWidgets = (updater) => {
+    const next = dashboards.map((d) =>
+      d.id === activeDashboard.id
+        ? { ...d, widgets: updater(d.widgets || []) }
+        : d
+    );
+    persistDashboards(next);
+  };
+
+  const handleCreateDashboard = (name) => {
+    const newDash = {
+      id: `dash-${Date.now()}`,
+      name,
+      widgets: [],
+    };
+    const next = [...dashboards, newDash];
+    persistDashboards(next, newDash.id);
+    setEditMode(true);
+    setShowLibrary(true);
+    message.success(`Created dashboard "${name}". Pick widgets to populate it.`);
+  };
+
+  const handleDeleteDashboard = (id) => {
+    const remaining = dashboards.filter((d) => d.id !== id);
+    if (remaining.length === 0) return;
+    const nextActive =
+      activeDashboardId === id ? remaining[0].id : activeDashboardId;
+    persistDashboards(remaining, nextActive);
+  };
+
+  const handleResetDefault = () => {
+    const freshDefault = createDefaultDashboard();
+    const next = dashboards.map((d) =>
+      d.id === activeDashboard.id
+        ? { ...freshDefault, id: d.id, name: d.id === "exec-overview" ? freshDefault.name : d.name }
+        : d
+    );
+    persistDashboards(next);
+    message.success("Reset widgets to default layout");
+  };
+
+  const handleSaveWidget = (widgetPayload) => {
+    if (editingWidget) {
+      updateActiveWidgets((list) =>
+        list.map((w) => (w.id === widgetPayload.id ? widgetPayload : w))
+      );
+      message.success(`Updated "${widgetPayload.title}"`);
+    } else {
+      updateActiveWidgets((list) => [...list, widgetPayload]);
+      message.success(`Added "${widgetPayload.title}" to dashboard`);
+    }
+    setEditingWidget(null);
+    setPresetChartType(null);
+  };
+
+  const handleMoveWidget = (idx, direction) => {
+    const targetIdx = idx + direction;
+    updateActiveWidgets((list) => {
+      if (targetIdx < 0 || targetIdx >= list.length) return list;
+      const copy = [...list];
+      const [moved] = copy.splice(idx, 1);
+      copy.splice(targetIdx, 0, moved);
+      return copy;
+    });
+  };
+
+  const handleRemoveWidget = (id) => {
+    updateActiveWidgets((list) => list.filter((w) => w.id !== id));
+    message.info("Widget removed");
+  };
+
+  if (permLoading) return <LoadingSpinner />;
+
+  const utilizationColumns = [
+    {
+      title: "Model Name",
+      dataIndex: "model_name",
+      key: "model_name",
+      render: (name) => getBusinessModelName(name),
+    },
+    { title: "Usage", dataIndex: "usage", key: "usage" },
+    { title: "Avg Inference cost/query (INR)", dataIndex: "price", key: "price" },
+    { title: "Function", dataIndex: "func", key: "func" },
+    { title: "Model Owner", dataIndex: "own", key: "own" },
+  ];
+
+  // Synthetic demo usage values, not observed utilization.
+  // Model identities remain synchronized with the Overview graph.
+  const DEMO_USAGE_PERCENTAGES = [58, 42];
+
+  const finopsDatabaseMap = new Map(
+    finopsDatabaseRows
+      .filter((item) => typeof item?.model === "string")
+      .map((item) => [item.model, item])
+  );
+
+  // KORTEX_MANUAL_FINOPS_V4
+  // User-provided metadata; usage percentages remain synthetic.
+  const manualFinopsMetadata = {
+    "Employee Policy Assistant": {
+      func: "HR",
+      inference_cost: 2.83,
+    },
+    "Marketing Campaign Assistant": {
+      func: "Operations",
+      inference_cost: 1.04,
+    },
+  };
+
+  const freqRows = overviewSelectedModels.map((model, idx) => {
+    const displayName = getBusinessModelName(model.model_name);
+    const normalizedName = String(displayName)
+      .trim()
+      .toLowerCase()
+      .replace(/\\s+/g, " ");
+
+    const manual = Object.entries(manualFinopsMetadata)
+      .find(([name]) =>
+        name.toLowerCase() === normalizedName
+      )?.[1];
+
+    return {
+      key: `${model.model_name}-${idx}`,
+      model_name: model.model_name,
+      usage: `${[58, 42][idx].toFixed(2)}%`,
+      func: manual?.func ?? "N/A",
+      inference_cost: manual?.inference_cost ?? null,
+    };
+  });
+
+  const frequentModelColumns = [
+    {
+      title: "Model",
+      dataIndex: "model_name",
+      key: "model_name",
+      render: (name) => getBusinessModelName(name),
+    },
+    {
+      title: "Usage",
+      dataIndex: "usage",
+      key: "usage",
+    },
+    {
+      title: "Business Function",
+      dataIndex: "func",
+      key: "func",
+    },
+    {
+      title: "Inference Cost/Query",
+      dataIndex: "inference_cost",
+      key: "inference_cost",
+      render: (value) =>
+        value == null
+          ? "N/A"
+          : new Intl.NumberFormat("en-IN", {
+              style: "currency",
+              currency: "INR",
+              maximumFractionDigits: 2,
+            }).format(value),
+    },
+  ];
+
+  const rareRows = rarelyUsedModels.map((m, idx) => ({
+    key: `${m.model_name}-${idx}`,
+    ...m,
+  }));
+
+  // KORTEX_PAUSED_WIDGET: temporarily hide these sources in every saved layout.
+  // Restore by replacing this filtered declaration with the original one.
+  const widgets = (activeDashboard?.widgets || []).filter(
+    (widget) => !["model_drift", "model_maturity"].includes(widget.sourceId)
+  );
+
+  return (
+    <div>
+      <PageHeroBanner
+        title="Executive AI Dashboard"
+        subtitle="Build custom telemetry workspaces, slice models by business function, and switch seamlessly between charts and data grids"
+        variant="monitoring"
+        tabs={[
+          { key: "1", label: "Overview", allowed: hasPage("overview") },
+          {
+            key: "2",
+            label: "Model Utilization",
+            allowed: hasPage("model utilization"),
+          },
+        ]}
+        activeKey={tab}
+        onTabChange={setTab}
+      />
+
+      {tab === "1" ? (
+        hasPage("overview") ? (
+          <div>
+            <DashboardToolbar
+              dashboards={dashboards}
+              activeDashboard={activeDashboard}
+              editMode={editMode}
+              showLibrary={showLibrary}
+              onSelectDashboard={(id) => persistDashboards(dashboards, id)}
+              onCreateDashboard={handleCreateDashboard}
+              onDeleteDashboard={handleDeleteDashboard}
+              onResetDefault={handleResetDefault}
+              onToggleEditMode={setEditMode}
+              onToggleLibrary={() => setShowLibrary((v) => !v)}
+              onOpenBuilder={() => {
+                setEditingWidget(null);
+                setPresetChartType(null);
+                setBuilderOpen(true);
+              }}
+              onQuickAddType={(wt) => {
+                setEditingWidget(null);
+                setPresetChartType(wt.type);
+                setBuilderOpen(true);
+              }}
+            />
+
+            {widgets.length === 0 ? (
+              <Card>
+                <Empty description="This dashboard has no widgets yet. Click '+ Add Widget' or use the Quick Library to build your first widget." />
+              </Card>
+            ) : (
+              <Row gutter={[12, 12]}>
+                {widgets.map((widget, idx) => (
+                  <React.Fragment key={widget.id}>
+                  <Col xs={24} lg={widget.span || 12}>
+                    <DashboardWidgetCard
+                      widget={widget}
+                      liveData={liveData}
+                      index={idx}
+                      totalCount={widgets.length}
+                      editMode={editMode}
+                      onMoveLeft={() => handleMoveWidget(idx, -1)}
+                      onMoveRight={() => handleMoveWidget(idx, 1)}
+                      onConfigure={() => {
+                        setEditingWidget(widget);
+                        setPresetChartType(null);
+                        setBuilderOpen(true);
+                      }}
+                      onRemove={() => handleRemoveWidget(widget.id)}
+                    />
+                  </Col>
+                  {widget.id === "w-recent-models" && (
+                    <Col xs={24} lg={24}>
+                      <OverviewFinopsChart
+                        models={overviewSelectedModels}
+                        loading={overviewFinopsLoading}
+                        error={overviewFinopsError}
+                      />
+                    </Col>
+                  )}
+                  </React.Fragment>
+                ))}
+              </Row>
+            )}
+
+            <WidgetBuilderModal
+              open={builderOpen}
+              editingWidget={editingWidget}
+              presetChartType={presetChartType}
+              liveData={liveData}
+              onSave={handleSaveWidget}
+              onClose={() => {
+                setBuilderOpen(false);
+                setEditingWidget(null);
+                setPresetChartType(null);
+              }}
+            />
+          </div>
+        ) : (
+          <NoPermissionsState />
+        )
+      ) : hasPage("model utilization") ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+          <Card title="Frequently Used Models">
+            <Table
+              columns={frequentModelColumns}
+              dataSource={freqRows}
+              pagination={false}
+              scroll={{ x: true, y: 260 }}
+            />
+          </Card>
+          <Card title="Rarely Used Model">
+            <Table
+              columns={utilizationColumns}
+              dataSource={rareRows}
+              pagination={false}
+              scroll={{ x: true, y: 260 }}
+            />
+          </Card>
+        </div>
+      ) : (
+        <NoPermissionsState />
+      )}
+    </div>
+  );
+}

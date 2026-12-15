@@ -1,0 +1,81 @@
+import unittest
+
+from security.rag_test_evaluation import evaluate_test_cases
+
+
+class RagTestEvaluationTests(unittest.TestCase):
+    def test_normalizes_case_and_outer_whitespace(self):
+        result = evaluate_test_cases([
+            {
+                "index": 0,
+                "expected_answer": "  The answer is 42.\n",
+                "actual_answer": "The answer is 42.",
+            },
+            {
+                "index": 1,
+                "expected_answer": "YES",
+                "actual_answer": "yes",
+            },
+        ])
+
+        self.assertEqual(result["passed"], 2)
+        self.assertEqual(result["failed"], 0)
+        self.assertEqual(
+            result["results"],
+            [
+                {"index": 0, "passed": True},
+                {"index": 1, "passed": True},
+            ],
+        )
+
+    def test_accepts_a_concise_answer_supported_by_the_reference(self):
+        result = evaluate_test_cases([
+            {
+                "index": 0,
+                "expected_answer": (
+                    "Aarav Sharma received the Customer Excellence Award "
+                    "for consistently providing valuable feedback that "
+                    "improved service quality."
+                ),
+                "actual_answer": (
+                    'The award received by Aarav Sharma is '
+                    '"Customer Excellence Award".'
+                ),
+            },
+        ])
+
+        self.assertEqual(result["passed"], 1)
+        self.assertEqual(result["failed"], 0)
+
+    def test_rejects_an_answer_with_unsupported_key_content(self):
+        result = evaluate_test_cases([
+            {
+                "index": 0,
+                "expected_answer": "Aarav Sharma received the Customer Excellence Award.",
+                "actual_answer": "Aarav Sharma received the Innovation Champion Award.",
+            },
+        ])
+
+        self.assertEqual(result["passed"], 0)
+        self.assertEqual(result["failed"], 1)
+
+    def test_rejects_duplicate_indexes(self):
+        cases = [
+            {
+                "index": 2,
+                "expected_answer": "First answer",
+                "actual_answer": "First answer",
+            },
+            {
+                "index": 2,
+                "expected_answer": "Second answer",
+                "actual_answer": "Second answer",
+            },
+        ]
+
+        with self.assertRaisesRegex(ValueError, "unique"):
+            evaluate_test_cases(cases)
+
+
+if __name__ == "__main__":
+    unittest.main()

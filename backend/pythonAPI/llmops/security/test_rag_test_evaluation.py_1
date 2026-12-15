@@ -1,0 +1,50 @@
+import unittest
+
+from security.rag_test_evaluation import evaluate_test_cases
+
+
+class RagTestEvaluationTests(unittest.TestCase):
+    def test_compares_answers_after_trimming_outer_whitespace(self):
+        result = evaluate_test_cases([
+            {
+                "index": 0,
+                "expected_answer": "  The answer is 42.\n",
+                "actual_answer": "The answer is 42.",
+            },
+            {
+                "index": 1,
+                "expected_answer": "YES",
+                "actual_answer": "yes",
+            },
+        ])
+
+        self.assertEqual(result["passed"], 1)
+        self.assertEqual(result["failed"], 1)
+        self.assertEqual(
+            result["results"],
+            [
+                {"index": 0, "passed": True},
+                {"index": 1, "passed": False},
+            ],
+        )
+
+    def test_rejects_duplicate_indexes(self):
+        cases = [
+            {
+                "index": 2,
+                "expected_answer": "First answer",
+                "actual_answer": "First answer",
+            },
+            {
+                "index": 2,
+                "expected_answer": "Second answer",
+                "actual_answer": "Second answer",
+            },
+        ]
+
+        with self.assertRaisesRegex(ValueError, "unique"):
+            evaluate_test_cases(cases)
+
+
+if __name__ == "__main__":
+    unittest.main()

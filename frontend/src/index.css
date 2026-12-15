@@ -1,0 +1,176 @@
+@font-face {
+  font-family: "UniversforKPMG-Bold";
+  src: url("/fonts/UniversforKPMG-Bold.ttf") format("truetype");
+  font-weight: bold;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --kpmg-cobalt: #00338d;
+  --kpmg-medium: #005eb8;
+  --kpmg-royal: #1e49e2;
+  --kpmg-cyan: #0091da;
+  --kpmg-navy: #0c233c;
+  --kortex-bg: #f4f6f9;
+  --kortex-surface: #ffffff;
+  --kortex-surface-alt: #f8fafc;
+  --kortex-text: #0f172a;
+  --kortex-text-muted: #64748b;
+  --kortex-border: #e5e7eb;
+}
+
+[data-theme="dark"] {
+  --kortex-bg: #0b1120;
+  --kortex-surface: #111827;
+  --kortex-surface-alt: #1e293b;
+  --kortex-text: #f1f5f9;
+  --kortex-text-muted: #94a3b8;
+  --kortex-border: #1f2937;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#__next {
+  margin: 0;
+  padding: 0;
+  min-height: 100vh;
+  background-color: var(--kortex-bg);
+  color: var(--kortex-text);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+/* Compact Semantic Page Header */
+.kortex-page-header {
+  background: var(--kortex-surface);
+  border: 1px solid var(--kortex-border);
+  border-radius: 10px;
+  padding: 10px 16px;
+  margin-bottom: 12px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+/* SharePoint-style Single-Color Fixed App Rail */
+.kortex-desktop-sider {
+  background: #f1f5f9 !important;
+  border-right: 1px solid #e2e8f0;
+}
+
+[data-theme="dark"] .kortex-desktop-sider {
+  background: #0f172a !important;
+  border-right: 1px solid #1e293b;
+}
+
+.kortex-sidebar-menu {
+  background: transparent !important;
+  border-inline-end: none !important;
+}
+
+.kortex-sidebar-menu .ant-menu-item {
+  border-radius: 0 !important;
+  margin-inline: 0 !important;
+  margin-block: 0 !important;
+  width: 100% !important;
+  height: 42px;
+  line-height: 42px;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.kortex-sidebar-menu .ant-menu-item-selected {
+  font-weight: 600;
+  box-shadow: inset 3px 0 0 #00338d;
+}
+
+[data-theme="dark"] .kortex-sidebar-menu .ant-menu-item-selected {
+  box-shadow: inset 3px 0 0 #38bdf8;
+}
+
+.kortex-sidebar-menu.ant-menu-inline-collapsed .ant-menu-item {
+  padding-inline: calc(50% - 9px) !important;
+}
+
+.kortex-rail-btn {
+  width: 100% !important;
+  height: 40px !important;
+  border-radius: 0 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  font-size: 16px !important;
+  color: #475569 !important;
+}
+
+.kortex-rail-btn:hover {
+  background: rgba(15, 23, 42, 0.05) !important;
+  color: #00338d !important;
+}
+
+[data-theme="dark"] .kortex-rail-btn {
+  color: #94a3b8 !important;
+}
+
+[data-theme="dark"] .kortex-rail-btn:hover {
+  background: rgba(255, 255, 255, 0.06) !important;
+  color: #38bdf8 !important;
+}
+
+.kortex-chat-header-bar {
+  height: 4px;
+  background: linear-gradient(90deg, #00338d 0%, #005eb8 60%, #0d9488 100%);
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.35);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(71, 85, 105, 0.6);
+}
+
+@media (max-width: 991px) {
+  .kortex-desktop-sider {
+    display: none !important;
+  }
+  .kortex-mobile-menu-btn {
+    display: inline-flex !important;
+  }
+}
+
+
+/* KORTEX RAG CHAT INPUT SHADOW REFINEMENT */
+
+.kortex-rag-chat-input {
+  border-radius: 12px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+  transition: box-shadow 0.2s ease;
+}
+
+.kortex-rag-chat-input:focus-within {
+  box-shadow: 0 0 0 2px rgba(0, 51, 141, 0.12);
+}
+
+.kortex-rag-chat-input .ant-input:focus,
+.kortex-rag-chat-input .ant-input-focused {
+  box-shadow: none !important;
+}
+
+.kortex-rag-chat-input .ant-btn-primary,
+.kortex-rag-chat-input .ant-btn-primary:hover,
+.kortex-rag-chat-input .ant-btn-primary:focus {
+  box-shadow: none !important;
+}

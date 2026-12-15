@@ -1,0 +1,133 @@
+from collections import Counter
+
+from security.file_extractors import extract_file
+from security.detectors import scan_cells
+
+
+DEFAULT_GUARDRAILS = {
+    "email": True,
+    "phone": True,
+    "pan": True,
+    "aadhaar": True,
+    "credit_card": True,
+    "api_key": True,
+    "password": True,
+    "secret": True,
+}
+
+
+def _calculate_verdict(severity_counts, requires_review=False):
+    if severity_counts.get("critical", 0) > 0:
+        return "HIGH_RISK"
+
+    if severity_counts.get("high", 0) > 0:
+        return "REVIEW_REQUIRED"
+
+    if requires_review:
+        return "REVIEW_REQUIRED"
+
+    if severity_counts.get("medium", 0) > 0:
+        return "REVIEW_REQUIRED"
+
+    if severity_counts.get("low", 0) > 0:
+        return "LOW_RISK"
+
+    return "SAFE"
+
+
+def scan_document(file_path, enabled_guardrails=None):
+    if enabled_guardrails is None:
+        enabled_guardrails = dict(DEFAULT_GUARDRAILS)
+
+    extraction = extract_file(file_path)
+
+    file_type = extraction["file_type"]
+
+    if file_type in ("csv", "xlsx"):
+        scan_items = extraction["cells"]
+
+    elif file_type == "pdf":
+        scan_items = extraction["pages"]
+
+    else:
+        raise ValueError(
+            f"Unsupported extracted file type: {file_type}"
+        )
+
+    findings = scan_cells(
+        scan_items,
+        enabled_guardrails,
+    )
+
+    severity_counts = Counter(
+        finding["severity"]
+        for finding in findings
+    )
+
+    finding_counts = Counter(
+        finding["type"]
+        for finding in findings
+    )
+
+    requires_review = bool(
+        file_type == "pdf"
+        and extraction.get("requires_ocr")
+    )
+
+    verdict = _calculate_verdict(
+        severity_counts,
+        requires_review=requires_review,
+    )
+
+    summary = {
+        "total_findings": len(findings),
+        "critical": severity_counts.get("critical", 0),
+        "high": severity_counts.get("high", 0),
+        "medium": severity_counts.get("medium", 0),
+        "low": severity_counts.get("low", 0),
+    }
+
+    scan_metadata = {
+        "file_type": file_type,
+        "enabled_guardrails": sum(
+            1
+            for enabled in enabled_guardrails.values()
+            if enabled
+        ),
+    }
+
+    if file_type == "csv":
+        scan_metadata["records_scanned"] = extraction[
+            "records_scanned"
+        ]
+        scan_metadata["encoding"] = extraction["encoding"]
+
+    elif file_type == "xlsx":
+        scan_metadata["records_scanned"] = extraction[
+            "records_scanned"
+        ]
+        scan_metadata["sheets_scanned"] = extraction[
+            "sheets_scanned"
+        ]
+
+    elif file_type == "pdf":
+        scan_metadata["pages_scanned"] = extraction[
+            "pages_scanned"
+        ]
+        scan_metadata["pages_with_text"] = extraction[
+            "pages_with_text"
+        ]
+        scan_metadata["pages_without_text"] = extraction[
+            "pages_without_text"
+        ]
+        scan_metadata["requires_ocr"] = extraction[
+            "requires_ocr"
+        ]
+
+    return {
+        "verdict": verdict,
+        "summary": summary,
+        "finding_counts": dict(finding_counts),
+        "scan": scan_metadata,
+        "findings": findings,
+    }
