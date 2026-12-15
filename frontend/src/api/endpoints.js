@@ -88,6 +88,7 @@ export const API_ENDPOINTS = {
 
   // Local proxy endpoints
   RAG_SECURITY_ANALYZE: "/api/rag-security/analyze",
+  RAG_SECURITY_FLEET: "/api/rag-security/fleet",
   ROLE_RAG_BASE: "/api/role-rag",
   SEARCH_INSIGHTS_ANALYZE: "/api/search-insights/analyze",
   SEARCH_INSIGHTS_SESSIONS: "/api/search-insights/sessions",

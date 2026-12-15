@@ -18,12 +18,18 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Card, Col, Empty, Row, Table, Typography } from "antd";
+import { Card, Col, Empty, Input, Row, Space, Table, Tag, Typography } from "antd";
 import { useKortexTheme } from "@/theme/ThemeContext";
 import { getSemanticChartPalette } from "@/theme/chartPalette";
 import { RatingDisplay } from "@/components/molecules/RatingDisplay";
 import { MetricStatCard } from "@/components/molecules/MetricStatCard";
 import { getBusinessModelName } from "@/utils/businessModelNames";
+
+const RISK_TAG_COLORS = {
+  HIGH: "error",
+  MEDIUM: "warning",
+  LOW: "success",
+};
 
 // Format only dates that explicitly carry a year; never invent one.
 const formatKortexMonthYear = (value) => {
@@ -92,8 +98,11 @@ export function DynamicWidgetRenderer({
   const palette = getSemanticChartPalette(isDark);
   const [hiddenSeries, setHiddenSeries] = useState({});
   const [activePieIndex, setActivePieIndex] = useState(0);
+  const [tableSearch, setTableSearch] = useState("");
+  const [riskFilter, setRiskFilter] = useState("ALL");
 
   const rows = dataset?.rows || [];
+  const tableSourceRows = dataset?.tableRows || rows;
   const pieRows = dataset?.pieRows || [];
   const seriesKeys = dataset?.seriesKeys || [];
   const columns = dataset?.columns || [];
@@ -167,17 +176,90 @@ export function DynamicWidgetRenderer({
     setHiddenSeries((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
+  const enhancedColumns = columns.map((col) => {
+    if (col.render) return col;
+    if (col.dataIndex === "Risk") {
+      return {
+        ...col,
+        render: (val) => {
+          const upper = String(val || "LOW").toUpperCase();
+          return <Tag color={RISK_TAG_COLORS[upper] || "default"}>{upper}</Tag>;
+        },
+      };
+    }
+    if (col.dataIndex === "Score") {
+      return {
+        ...col,
+        render: (val) => (typeof val === "number" && Number.isFinite(val) ? `${val}%` : "—"),
+      };
+    }
+    return col;
+  });
+
   if (effectiveType === "table") {
+    const hasRiskColumn = tableSourceRows.some((r) => typeof r?.Risk === "string");
+    const showFilterBar = tableSourceRows.length > 10;
+    const normalizedSearch = tableSearch.trim().toLowerCase();
+    const filteredTableRows = tableSourceRows.filter((r) => {
+      if (hasRiskColumn && riskFilter !== "ALL" && String(r?.Risk || "").toUpperCase() !== riskFilter) {
+        return false;
+      }
+      if (normalizedSearch) {
+        const hay = [r?.[categoryKey], r?.Owner, r?.Risk]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(normalizedSearch)) return false;
+      }
+      return true;
+    });
+
     return (
-      <Table
-        rowKey={(r, i) => `${r?.[categoryKey] ?? "row"}-${i}`}
-        size="small"
-        pagination={rows.length > 5 ? { pageSize: 5, size: "small" } : false}
-        scroll={rows.length > 5 ? { x: "max-content", y: height - 34 } : { x: "max-content" }}
-        columns={columns}
-        dataSource={rows}
-        locale={{ emptyText: "No data available for selected filters" }}
-      />
+      <div>
+        {showFilterBar && (
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 6,
+              marginBottom: 8,
+            }}
+          >
+            <Input.Search
+              size="small"
+              allowClear
+              placeholder={`Search ${tableSourceRows.length} items...`}
+              value={tableSearch}
+              onChange={(e) => setTableSearch(e.target.value)}
+              style={{ width: 200 }}
+            />
+            {hasRiskColumn && (
+              <Space size={4} wrap>
+                {["ALL", "HIGH", "MEDIUM", "LOW"].map((level) => (
+                  <Tag.CheckableTag
+                    key={level}
+                    checked={riskFilter === level}
+                    onChange={() => setRiskFilter(level)}
+                  >
+                    {level === "ALL" ? `All (${tableSourceRows.length})` : level}
+                  </Tag.CheckableTag>
+                ))}
+              </Space>
+            )}
+          </div>
+        )}
+        <Table
+          rowKey={(r, i) => r?.key || `${r?.[categoryKey] ?? "row"}-${i}`}
+          size="small"
+          pagination={filteredTableRows.length > 5 ? { pageSize: 5, size: "small" } : false}
+          scroll={filteredTableRows.length > 5 ? { x: "max-content", y: height - 34 } : { x: "max-content" }}
+          columns={enhancedColumns}
+          dataSource={filteredTableRows}
+          locale={{ emptyText: "No data available for selected filters" }}
+        />
+      </div>
     );
   }
 
@@ -246,13 +328,40 @@ export function DynamicWidgetRenderer({
   }
 
   if (effectiveType === "kpi") {
+    if (Array.isArray(dataset?.kpiStats) && dataset.kpiStats.length > 0) {
+      return (
+        <Row gutter={[12, 12]}>
+          {dataset.kpiStats.map((stat) => (
+            <Col
+              xs={24}
+              sm={dataset.kpiStats.length === 1 ? 24 : 12}
+              md={dataset.kpiStats.length >= 3 ? 8 : 12}
+              key={stat.label}
+            >
+              <MetricStatCard
+                label={stat.label}
+                value={stat.value}
+                accentColor={stat.color}
+                helper={stat.helper}
+              />
+            </Col>
+          ))}
+        </Row>
+      );
+    }
     if (rows.length === 0) {
       return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No KPI data available" />;
     }
     const metricStats = seriesKeys.map((key, idx) => {
-      const vals = rows.map((r) => Number(r[key])).filter((n) => Number.isFinite(n));
+      const vals = rows
+        .map((r) => (r[key] === null || r[key] === undefined ? NaN : Number(r[key])))
+        .filter((n) => Number.isFinite(n));
       const sum = vals.reduce((a, b) => a + b, 0);
-      const isAvg = widget?.sourceId === "model_drift" || key === "Rating" || key === "Usage";
+      const isAvg =
+        widget?.sourceId === "model_drift" ||
+        key === "Rating" ||
+        key === "Usage" ||
+        key === "Score";
       const displayVal = isAvg
         ? vals.length > 0
           ? (sum / vals.length).toFixed(2)
@@ -312,7 +421,7 @@ export function DynamicWidgetRenderer({
               {validPie.map((entry, idx) => (
                 <Cell
                   key={`${entry.name}-${idx}`}
-                  fill={palette.maturity[idx % palette.maturity.length]}
+                  fill={entry.color || palette.maturity[idx % palette.maturity.length]}
                 />
               ))}
             </Pie>
@@ -355,7 +464,15 @@ export function DynamicWidgetRenderer({
                 hide={Boolean(hiddenSeries[key])}
                 isAnimationActive
                 animationDuration={800 + idx * 80}
-              />
+              >
+                {seriesKeys.length === 1 &&
+                  rows.map((entry, rowIdx) => (
+                    <Cell
+                      key={`hbar-${rowIdx}`}
+                      fill={entry.color || getSeriesColor(key, idx)}
+                    />
+                  ))}
+              </Bar>
             ))}
           </BarChart>
         </ResponsiveContainer>

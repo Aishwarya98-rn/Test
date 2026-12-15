@@ -36,6 +36,7 @@ from security.multi_document_scanner import scan_multiple_documents
 from security.rag_observability import (
     RAG_QUERY_FETCH_LIMIT,
     VALID_TIME_RANGES,
+    analyze_rag_fleet_rows,
     analyze_rag_query_rows,
     normalize_rag_query,
 )
@@ -433,6 +434,7 @@ def log_audit(api_endpoint, http_method, user_id, client_ip, status_code):
         "/rag-security-tests/generate": "EXECUTE",
         "/rag-security-tests/evaluate": "EXECUTE",
         "/rag-security/analyze": "READ",
+        "/rag-security/analyze-fleet": "READ",
         "/finetune_document": "EXECUTE",
         "/finetuning": "EXECUTE",
         "/get_baseline": "READ",
@@ -10052,6 +10054,105 @@ def analyze_rag_query_security():
                 session.shutdown()
             except Exception:
                 error_logger.exception("Failed to close the RAG query session.")
+        if cluster is not None:
+            try:
+                cluster.shutdown()
+            except Exception:
+                error_logger.exception("Failed to close the Cassandra cluster.")
+
+
+@app.route("/rag-security/analyze-fleet", methods=["POST"])
+def analyze_rag_fleet_security():
+    """Analyze AI security posture across all accessible RAG pipelines in one session."""
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "A JSON request body is required."}), 400
+
+    requested_scope = data.get("scope", "auto")
+    if requested_scope not in ("auto", "user", "all"):
+        return jsonify({"error": "Invalid scope. Expected 'auto', 'user', or 'all'."}), 400
+
+    time_range = data.get("time_range", "all")
+    if time_range not in VALID_TIME_RANGES:
+        return jsonify({
+            "error": "Invalid time_range. Expected one of: 24h, 7d, 30d, all."
+        }), 400
+
+    user_id, can_read_admin_data, authorization_error = _authorize_rag_query_analysis()
+    if authorization_error is not None:
+        return authorization_error
+
+    if requested_scope == "all" and not can_read_admin_data:
+        return jsonify({
+            "error": "Admin Access is required to view all users' RAG pipelines."
+        }), 403
+
+    effective_scope = (
+        "all"
+        if (requested_scope == "all" or (requested_scope == "auto" and can_read_admin_data))
+        else "user"
+    )
+
+    session = None
+    cluster = None
+    try:
+        connection_result = connect_cluster()
+        if connection_result is None:
+            return jsonify({"error": "Cassandra is unavailable."}), 503
+        session, cluster = connection_result
+
+        if effective_scope == "all":
+            pipeline_rows = session.execute(
+                "SELECT userid, pipelinename FROM rag_function_details"
+            )
+            query_rows = session.execute(
+                """
+                SELECT user_id, rag_pipeline, model_used, query, tokens_consumed, timestamp
+                FROM rag_queries
+                """
+            )
+        else:
+            pipeline_stmt = session.prepare(
+                "SELECT userid, pipelinename FROM rag_function_details WHERE userid=? ALLOW FILTERING"
+            )
+            pipeline_rows = session.execute(pipeline_stmt, (user_id,))
+            query_rows = session.execute(
+                """
+                SELECT user_id, rag_pipeline, model_used, query, tokens_consumed, timestamp
+                FROM rag_queries
+                WHERE user_id = %s
+                ALLOW FILTERING
+                """,
+                (user_id,),
+            )
+
+        pipeline_entries = [
+            (
+                getattr(row, "pipelinename", None),
+                getattr(row, "userid", None),
+            )
+            for row in pipeline_rows
+        ]
+
+        fleet_summary = analyze_rag_fleet_rows(
+            pipeline_entries,
+            query_rows,
+            time_range=time_range,
+            scope=effective_scope,
+        )
+        fleet_summary["can_view_all_users"] = can_read_admin_data
+        return jsonify(fleet_summary), 200
+    except Exception:
+        error_logger.exception("Unable to analyze RAG fleet security.")
+        return jsonify({"error": "RAG fleet security analysis is unavailable."}), 503
+    finally:
+        if session is not None:
+            try:
+                session.shutdown()
+            except Exception:
+                error_logger.exception("Failed to close the RAG fleet query session.")
         if cluster is not None:
             try:
                 cluster.shutdown()

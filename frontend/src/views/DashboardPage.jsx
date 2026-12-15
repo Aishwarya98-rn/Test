@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import axios from "axios";
 import { useRouter } from "next/router";
 import { API_ENDPOINTS } from "@/api/endpoints";
@@ -31,6 +31,7 @@ import { getBusinessModelName } from "@/utils/businessModelNames";
 import { DashboardToolbar } from "@/components/organisms/DashboardToolbar";
 import { DashboardWidgetCard } from "@/components/organisms/DashboardWidgetCard";
 import { WidgetBuilderModal } from "@/components/organisms/WidgetBuilderModal";
+import { AiSecurityFleetCard } from "@/components/organisms/AiSecurityFleetCard";
 
 // Preserved verbatim from llmopsv5/pages/dashboard.js
 const tableFields = [
@@ -42,6 +43,7 @@ const tableFields = [
 ];
 
 const STORAGE_KEY = "kortex_custom_dashboards_v2";
+const AI_SECURITY_MIGRATION_KEY = "kortex_dash_ai_security_v1";
 
 
 // KORTEX_OVERVIEW_FINOPS_V1
@@ -296,6 +298,10 @@ export function DashboardPage({ user_id }) {
   const [repository, setRepository] = useState([]);
   const [driftData, setDriftData] = useState([]);
   const [modelSummary, setModelSummary] = useState([]);
+  const [aiSecurityFleet, setAiSecurityFleet] = useState(null);
+  const [aiSecurityLoading, setAiSecurityLoading] = useState(false);
+  const [aiSecurityError, setAiSecurityError] = useState("");
+  const [aiSecurityTimeRange, setAiSecurityTimeRange] = useState("all");
 
   // Widget Builder Workspace states
   const [dashboards, setDashboards] = useState(() => [createDefaultDashboard()]);
@@ -312,8 +318,31 @@ export function DashboardPage({ user_id }) {
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed?.dashboards) && parsed.dashboards.length > 0) {
-          setDashboards(parsed.dashboards);
-          setActiveDashboardId(parsed.activeId || parsed.dashboards[0].id);
+          let loadedDashboards = parsed.dashboards;
+          if (!localStorage.getItem(AI_SECURITY_MIGRATION_KEY)) {
+            const defaultWidgets = createDefaultDashboard().widgets || [];
+            const securityDefaults = defaultWidgets.filter((w) =>
+              ["w-ai-security", "w-at-risk-rag"].includes(w.id)
+            );
+            loadedDashboards = loadedDashboards.map((d) => {
+              if (d.id !== "exec-overview") return d;
+              const existingIds = new Set((d.widgets || []).map((w) => w.id));
+              const missing = securityDefaults.filter((w) => !existingIds.has(w.id));
+              return missing.length > 0
+                ? { ...d, widgets: [...(d.widgets || []), ...missing] }
+                : d;
+            });
+            localStorage.setItem(AI_SECURITY_MIGRATION_KEY, "1");
+            localStorage.setItem(
+              STORAGE_KEY,
+              JSON.stringify({
+                dashboards: loadedDashboards,
+                activeId: parsed.activeId || loadedDashboards[0].id,
+              })
+            );
+          }
+          setDashboards(loadedDashboards);
+          setActiveDashboardId(parsed.activeId || loadedDashboards[0].id);
         }
       }
     } catch {
@@ -655,6 +684,39 @@ export function DashboardPage({ user_id }) {
     return selected.slice(0, 2);
   }, [frequentlyUsedModels, overviewFinopsModels]);
 
+  const loadAiSecurityFleet = useCallback(
+    async (requestedRange = aiSecurityTimeRange) => {
+      const token =
+        typeof window !== "undefined" ? window.localStorage.getItem("token") : null;
+      if (!token) return;
+
+      setAiSecurityLoading(true);
+      setAiSecurityError("");
+      try {
+        const response = await axios.post(
+          API_ENDPOINTS.RAG_SECURITY_FLEET,
+          { scope: "auto", time_range: requestedRange },
+          { headers: { Authorization: `Bearer ${token}` }, timeout: 45000 }
+        );
+        setAiSecurityFleet(response.data);
+      } catch (error) {
+        setAiSecurityError(
+          error.response?.data?.error ||
+            error.message ||
+            "Unable to load AI Security pipeline posture."
+        );
+      } finally {
+        setAiSecurityLoading(false);
+      }
+    },
+    [aiSecurityTimeRange]
+  );
+
+  useEffect(() => {
+    if (!user_id) return;
+    loadAiSecurityFleet(aiSecurityTimeRange);
+  }, [user_id, aiSecurityTimeRange, loadAiSecurityFleet]);
+
   const liveData = useMemo(
     () => ({
       modelSummary,
@@ -664,6 +726,7 @@ export function DashboardPage({ user_id }) {
       recentlyDeployedModels,
       frequentlyUsedModels,
       rarelyUsedModels,
+      aiSecurityFleet,
     }),
     [
       modelSummary,
@@ -673,6 +736,7 @@ export function DashboardPage({ user_id }) {
       recentlyDeployedModels,
       frequentlyUsedModels,
       rarelyUsedModels,
+      aiSecurityFleet,
     ]
   );
 
@@ -934,6 +998,16 @@ export function DashboardPage({ user_id }) {
                   )}
                   </React.Fragment>
                 ))}
+                <Col xs={24} lg={24}>
+                  <AiSecurityFleetCard
+                    data={aiSecurityFleet}
+                    loading={aiSecurityLoading}
+                    error={aiSecurityError}
+                    timeRange={aiSecurityTimeRange}
+                    onTimeRangeChange={setAiSecurityTimeRange}
+                    onRefresh={() => loadAiSecurityFleet(aiSecurityTimeRange)}
+                  />
+                </Col>
               </Row>
             )}
 

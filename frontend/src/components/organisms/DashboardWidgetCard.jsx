@@ -63,7 +63,7 @@ export function DashboardWidgetCard({
   );
 
   const baseName = widget?.title || "kortex-widget";
-  const exportRows = dataset?.rows || [];
+  const exportRows = dataset?.tableRows || dataset?.rows || [];
   const hasRows = exportRows.length > 0;
   const isPureTable = widget?.chartType === "table";
 

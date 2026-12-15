@@ -635,3 +635,191 @@ def analyze_rag_query_rows(
         "limit_reached": limit_reached,
         "events": query_records[:display_limit],
     }
+
+
+_FLEET_RISK_ORDER = {
+    "HIGH": 0,
+    "MEDIUM": 1,
+    "LOW": 2,
+}
+
+
+def analyze_rag_fleet_rows(
+    pipeline_entries,
+    query_rows,
+    analysis_limit=RAG_QUERY_ANALYSIS_LIMIT,
+    time_range="all",
+    reference_time=None,
+    scope="user",
+):
+    """Aggregate security posture across multiple RAG pipelines without returning raw event logs."""
+    normalized_time_range = time_range if time_range in VALID_TIME_RANGES else "all"
+    now_local = reference_time or datetime.now().astimezone()
+    include_user_id = scope == "all"
+
+    normalized_entries = []
+    seen_keys = set()
+    owners_by_name = {}
+    for entry in pipeline_entries or ():
+        if isinstance(entry, dict):
+            raw_name = entry.get("pipeline_name") or entry.get("pipeline") or ""
+            raw_owner = entry.get("owner_user_id") or entry.get("user_id")
+        else:
+            raw_name, raw_owner = entry
+
+        name = str(raw_name or "").strip()
+        if not name or raw_owner is None:
+            continue
+        try:
+            owner_id = int(float(raw_owner))
+        except (TypeError, ValueError):
+            continue
+        if owner_id <= 0:
+            continue
+
+        key = (owner_id, name)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        normalized_entries.append((owner_id, name))
+        owners_by_name.setdefault(name, []).append(owner_id)
+
+    rows_by_key = {key: [] for key in normalized_entries}
+    for row in query_rows or ():
+        row_pipeline = str(getattr(row, "rag_pipeline", "") or "").strip()
+        if not row_pipeline:
+            continue
+        owners = owners_by_name.get(row_pipeline)
+        if not owners:
+            continue
+
+        row_user_raw = getattr(row, "user_id", None)
+        try:
+            row_user_id = int(float(row_user_raw)) if row_user_raw is not None else None
+        except (TypeError, ValueError):
+            row_user_id = None
+
+        if include_user_id and len(owners) == 1:
+            target_key = (owners[0], row_pipeline)
+        elif row_user_id is not None and (row_user_id, row_pipeline) in rows_by_key:
+            target_key = (row_user_id, row_pipeline)
+        else:
+            continue
+
+        rows_by_key[target_key].append(row)
+
+    risk_counts = {"HIGH": 0, "MEDIUM": 0, "LOW": 0}
+    assessed_scores = []
+    control_totals = {control: [] for control in RAG_CONTROL_CATEGORIES}
+    total_queries = 0
+    flagged_queries = 0
+    blocked_queries = 0
+    unblocked_flagged_queries = 0
+    detection_count = 0
+    pipelines = []
+
+    for owner_id, pipeline_name in normalized_entries:
+        matched_rows = rows_by_key.get((owner_id, pipeline_name), [])
+        analysis = analyze_rag_query_rows(
+            matched_rows,
+            pipeline_name,
+            analysis_limit=analysis_limit,
+            display_limit=0,
+            time_range=normalized_time_range,
+            reference_time=now_local,
+            include_user_id=include_user_id,
+        )
+
+        # Normalize UNASSESSED (0 queries) to LOW so dashboard only uses HIGH / MEDIUM / LOW.
+        raw_risk = analysis.get("risk_level")
+        risk_level = raw_risk if raw_risk in risk_counts else "LOW"
+        risk_counts[risk_level] += 1
+
+        p_queries = analysis["total_queries"]
+        p_flagged = analysis["flagged_queries"]
+        p_blocked = analysis["blocked_queries"]
+        p_unblocked = analysis["unblocked_flagged_queries"]
+        p_detections = analysis["detection_count"]
+
+        total_queries += p_queries
+        flagged_queries += p_flagged
+        blocked_queries += p_blocked
+        unblocked_flagged_queries += p_unblocked
+        detection_count += p_detections
+
+        if analysis["score"] is not None:
+            assessed_scores.append(analysis["score"])
+        for control, val in (analysis.get("control_scores") or {}).items():
+            if val is not None and control in control_totals:
+                control_totals[control].append(val)
+
+        pipelines.append(
+            {
+                "key": f"{owner_id}:{pipeline_name}",
+                "pipeline": pipeline_name,
+                "owner_user_id": owner_id,
+                "ambiguous_owner": len(owners_by_name.get(pipeline_name, [])) > 1,
+                "score": analysis["score"],
+                "severity_weighted_score": analysis["severity_weighted_score"],
+                "risk_level": risk_level,
+                "total_queries": p_queries,
+                "flagged_queries": p_flagged,
+                "blocked_queries": p_blocked,
+                "unblocked_flagged_queries": p_unblocked,
+                "guardrail_block_rate": analysis["guardrail_block_rate"],
+                "unique_users": analysis["unique_users"],
+                "detection_count": p_detections,
+                "control_scores": analysis["control_scores"],
+                "category_counts": analysis["category_counts"],
+                "severity_counts": analysis["severity_counts"],
+                "anomaly_alert_count": len(analysis.get("anomaly_alerts") or []),
+                "limit_reached": analysis["limit_reached"],
+            }
+        )
+
+    pipelines.sort(
+        key=lambda item: (
+            _FLEET_RISK_ORDER.get(item["risk_level"], 2),
+            item["score"] if item["score"] is not None else 101,
+            -item["flagged_queries"],
+            item["pipeline"].lower(),
+            item["owner_user_id"],
+        )
+    )
+
+    avg_score = (
+        round(sum(assessed_scores) / len(assessed_scores), 1)
+        if assessed_scores
+        else None
+    )
+    avg_control_scores = {
+        control: (
+            round(sum(vals) / len(vals), 1) if vals else None
+        )
+        for control, vals in control_totals.items()
+    }
+    guardrail_block_rate = (
+        round(blocked_queries * 100 / total_queries, 1)
+        if total_queries
+        else 0
+    )
+
+    return {
+        "scope": scope,
+        "time_range": normalized_time_range,
+        "generated_at": now_local.isoformat(),
+        "fleet": {
+            "total_pipelines": len(pipelines),
+            "assessed_pipelines": len(assessed_scores),
+            "avg_score": avg_score,
+            "total_queries": total_queries,
+            "flagged_queries": flagged_queries,
+            "blocked_queries": blocked_queries,
+            "unblocked_flagged_queries": unblocked_flagged_queries,
+            "guardrail_block_rate": guardrail_block_rate,
+            "detection_count": detection_count,
+            "risk_counts": risk_counts,
+            "avg_control_scores": avg_control_scores,
+        },
+        "pipelines": pipelines,
+    }
