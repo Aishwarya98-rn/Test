@@ -393,13 +393,13 @@ export function DynamicWidgetRenderer({
 
   if (effectiveType === "pie") {
     const validPie = (pieRows.length > 0 ? pieRows : rows).filter(
-      (r) => (Number(r.value ?? r[seriesKeys[0]]) || 0) >= 0
+      (r) => (Number(r.value ?? r[seriesKeys[0]]) || 0) > 0
     );
     if (validPie.length === 0) {
       return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No distribution data" />;
     }
     const valueKey = validPie[0]?.value !== undefined ? "value" : seriesKeys[0] || "value";
-    return (
+    const pieChartNode = (
       <div style={{ width: "100%", height }}>
         <ResponsiveContainer width="100%" height="100%">
           <PieChart>
@@ -431,6 +431,32 @@ export function DynamicWidgetRenderer({
         </ResponsiveContainer>
       </div>
     );
+
+    if (dataset?.fleetSummary && Array.isArray(dataset?.kpiStats) && dataset.kpiStats.length > 0) {
+      return (
+        <Row gutter={[16, 12]} align="middle">
+          <Col xs={24} md={10}>
+            {pieChartNode}
+          </Col>
+          <Col xs={24} md={14}>
+            <Row gutter={[10, 10]}>
+              {dataset.kpiStats.map((stat) => (
+                <Col xs={24} sm={8} key={stat.label}>
+                  <MetricStatCard
+                    label={stat.label}
+                    value={stat.value}
+                    accentColor={stat.color}
+                    helper={stat.helper}
+                  />
+                </Col>
+              ))}
+            </Row>
+          </Col>
+        </Row>
+      );
+    }
+
+    return pieChartNode;
   }
 
   if (rows.length === 0 || seriesKeys.length === 0) {

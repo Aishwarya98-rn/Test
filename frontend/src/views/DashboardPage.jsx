@@ -31,7 +31,6 @@ import { getBusinessModelName } from "@/utils/businessModelNames";
 import { DashboardToolbar } from "@/components/organisms/DashboardToolbar";
 import { DashboardWidgetCard } from "@/components/organisms/DashboardWidgetCard";
 import { WidgetBuilderModal } from "@/components/organisms/WidgetBuilderModal";
-import { AiSecurityFleetCard } from "@/components/organisms/AiSecurityFleetCard";
 
 // Preserved verbatim from llmopsv5/pages/dashboard.js
 const tableFields = [
@@ -43,7 +42,7 @@ const tableFields = [
 ];
 
 const STORAGE_KEY = "kortex_custom_dashboards_v2";
-const AI_SECURITY_MIGRATION_KEY = "kortex_dash_ai_security_v1";
+const AI_SECURITY_MIGRATION_KEY = "kortex_dash_ai_security_v2";
 
 
 // KORTEX_OVERVIEW_FINOPS_V1
@@ -301,7 +300,6 @@ export function DashboardPage({ user_id }) {
   const [aiSecurityFleet, setAiSecurityFleet] = useState(null);
   const [aiSecurityLoading, setAiSecurityLoading] = useState(false);
   const [aiSecurityError, setAiSecurityError] = useState("");
-  const [aiSecurityTimeRange, setAiSecurityTimeRange] = useState("all");
 
   // Widget Builder Workspace states
   const [dashboards, setDashboards] = useState(() => [createDefaultDashboard()]);
@@ -320,17 +318,29 @@ export function DashboardPage({ user_id }) {
         if (Array.isArray(parsed?.dashboards) && parsed.dashboards.length > 0) {
           let loadedDashboards = parsed.dashboards;
           if (!localStorage.getItem(AI_SECURITY_MIGRATION_KEY)) {
-            const defaultWidgets = createDefaultDashboard().widgets || [];
-            const securityDefaults = defaultWidgets.filter((w) =>
-              ["w-ai-security", "w-at-risk-rag"].includes(w.id)
+            const defaultAiWidget = (createDefaultDashboard().widgets || []).find(
+              (w) => w.id === "w-ai-security"
             );
             loadedDashboards = loadedDashboards.map((d) => {
-              if (d.id !== "exec-overview") return d;
-              const existingIds = new Set((d.widgets || []).map((w) => w.id));
-              const missing = securityDefaults.filter((w) => !existingIds.has(w.id));
-              return missing.length > 0
-                ? { ...d, widgets: [...(d.widgets || []), ...missing] }
-                : d;
+              const cleaned = (d.widgets || [])
+                .filter(
+                  (w) =>
+                    w.id !== "w-at-risk-rag" &&
+                    !["rag_at_risk_pipelines", "rag_control_scores"].includes(w.sourceId)
+                )
+                .map((w) =>
+                  w.id === "w-ai-security"
+                    ? { ...w, title: "AI Security", span: 24 }
+                    : w
+                );
+              if (
+                d.id === "exec-overview" &&
+                defaultAiWidget &&
+                !cleaned.some((w) => w.id === "w-ai-security" || w.sourceId === "ai_security")
+              ) {
+                return { ...d, widgets: [...cleaned, defaultAiWidget] };
+              }
+              return { ...d, widgets: cleaned };
             });
             localStorage.setItem(AI_SECURITY_MIGRATION_KEY, "1");
             localStorage.setItem(
@@ -684,38 +694,131 @@ export function DashboardPage({ user_id }) {
     return selected.slice(0, 2);
   }, [frequentlyUsedModels, overviewFinopsModels]);
 
-  const loadAiSecurityFleet = useCallback(
-    async (requestedRange = aiSecurityTimeRange) => {
-      const token =
-        typeof window !== "undefined" ? window.localStorage.getItem("token") : null;
-      if (!token) return;
+  const loadAiSecurityFleet = useCallback(async () => {
+    const token =
+      typeof window !== "undefined" ? window.localStorage.getItem("token") : null;
+    if (!token) {
+      setAiSecurityError("Session token is missing. Please sign in again.");
+      return;
+    }
 
-      setAiSecurityLoading(true);
-      setAiSecurityError("");
+    setAiSecurityLoading(true);
+    setAiSecurityError("");
+    try {
+      const response = await axios.post(
+        API_ENDPOINTS.RAG_SECURITY_FLEET,
+        { scope: "auto", time_range: "all" },
+        { headers: { Authorization: `Bearer ${token}` }, timeout: 45000 }
+      );
+      setAiSecurityFleet(response.data);
+      return;
+    } catch (fleetError) {
+      // Fallback for deployments where /rag-security/analyze-fleet is not yet restarted:
+      // fetch pipelines from /ragstore and scan via /api/rag-security/analyze in batches.
       try {
-        const response = await axios.post(
-          API_ENDPOINTS.RAG_SECURITY_FLEET,
-          { scope: "auto", time_range: requestedRange },
-          { headers: { Authorization: `Bearer ${token}` }, timeout: 45000 }
+        const storedUserId = window.localStorage.getItem("userid");
+        const parsedUserId = storedUserId ? parseInt(storedUserId, 10) : user_id;
+        const storeResponse = await axios.post(
+          API_ENDPOINTS.RAG_STORE,
+          { userid: parsedUserId, user_id: parsedUserId, format: "detailed" },
+          { headers: { Authorization: `Bearer ${token}` }, timeout: 15000 }
         );
-        setAiSecurityFleet(response.data);
-      } catch (error) {
+        const rawList = Array.isArray(storeResponse.data) ? storeResponse.data : [];
+        const entries = rawList
+          .map((item) =>
+            typeof item === "string"
+              ? { pipeline_name: item.trim(), owner_user_id: parsedUserId }
+              : {
+                  pipeline_name: String(item?.pipeline_name || "").trim(),
+                  owner_user_id: Number(item?.owner_user_id ?? parsedUserId),
+                }
+          )
+          .filter((item) => item.pipeline_name);
+
+        let effectiveScope =
+          entries.some((e) => e.owner_user_id !== parsedUserId) ? "all" : "user";
+        const uniqueNames = Array.from(new Set(entries.map((e) => e.pipeline_name)));
+        const analysisByName = new Map();
+
+        const analyzeOne = async (pipelineName) => {
+          try {
+            const res = await axios.post(
+              API_ENDPOINTS.RAG_SECURITY_ANALYZE,
+              { pipeline: pipelineName, scope: effectiveScope, time_range: "all" },
+              { headers: { Authorization: `Bearer ${token}` }, timeout: 30000 }
+            );
+            return res.data;
+          } catch (err) {
+            if (err?.response?.status === 403 && effectiveScope === "all") {
+              effectiveScope = "user";
+              const retryRes = await axios.post(
+                API_ENDPOINTS.RAG_SECURITY_ANALYZE,
+                { pipeline: pipelineName, scope: "user", time_range: "all" },
+                { headers: { Authorization: `Bearer ${token}` }, timeout: 30000 }
+              );
+              return retryRes.data;
+            }
+            return null;
+          }
+        };
+
+        for (let i = 0; i < uniqueNames.length; i += 4) {
+          const batch = uniqueNames.slice(i, i + 4);
+          const results = await Promise.all(batch.map((name) => analyzeOne(name)));
+          batch.forEach((name, idx) => {
+            if (results[idx]) analysisByName.set(name, results[idx]);
+          });
+        }
+
+        if (analysisByName.size === 0 && uniqueNames.length > 0) {
+          throw fleetError;
+        }
+
+        const riskCounts = { HIGH: 0, MEDIUM: 0, LOW: 0 };
+        const pipelines = entries.map((entry) => {
+          const a = analysisByName.get(entry.pipeline_name) || {};
+          const rawRisk = String(a.risk_level || "LOW").toUpperCase();
+          const riskLevel = ["HIGH", "MEDIUM", "LOW"].includes(rawRisk) ? rawRisk : "LOW";
+          riskCounts[riskLevel] += 1;
+          return {
+            key: `${entry.owner_user_id}:${entry.pipeline_name}`,
+            pipeline: entry.pipeline_name,
+            owner_user_id: entry.owner_user_id,
+            score: a.score ?? null,
+            risk_level: riskLevel,
+            total_queries: a.total_queries ?? 0,
+            flagged_queries: a.flagged_queries ?? 0,
+            blocked_queries: a.blocked_queries ?? 0,
+            unblocked_flagged_queries: a.unblocked_flagged_queries ?? 0,
+            control_scores: a.control_scores || {},
+          };
+        });
+
+        setAiSecurityFleet({
+          scope: effectiveScope,
+          fleet: {
+            total_pipelines: pipelines.length,
+            risk_counts: riskCounts,
+          },
+          pipelines,
+        });
+      } catch (fallbackError) {
         setAiSecurityError(
-          error.response?.data?.error ||
-            error.message ||
+          fallbackError?.response?.data?.error ||
+            fleetError?.response?.data?.error ||
+            fleetError?.message ||
             "Unable to load AI Security pipeline posture."
         );
-      } finally {
-        setAiSecurityLoading(false);
       }
-    },
-    [aiSecurityTimeRange]
-  );
+    } finally {
+      setAiSecurityLoading(false);
+    }
+  }, [user_id]);
 
   useEffect(() => {
     if (!user_id) return;
-    loadAiSecurityFleet(aiSecurityTimeRange);
-  }, [user_id, aiSecurityTimeRange, loadAiSecurityFleet]);
+    loadAiSecurityFleet();
+  }, [user_id, loadAiSecurityFleet]);
 
   const liveData = useMemo(
     () => ({
@@ -727,6 +830,8 @@ export function DashboardPage({ user_id }) {
       frequentlyUsedModels,
       rarelyUsedModels,
       aiSecurityFleet,
+      aiSecurityLoading,
+      aiSecurityError,
     }),
     [
       modelSummary,
@@ -737,6 +842,8 @@ export function DashboardPage({ user_id }) {
       frequentlyUsedModels,
       rarelyUsedModels,
       aiSecurityFleet,
+      aiSecurityLoading,
+      aiSecurityError,
     ]
   );
 
@@ -985,6 +1092,7 @@ export function DashboardPage({ user_id }) {
                         setBuilderOpen(true);
                       }}
                       onRemove={() => handleRemoveWidget(widget.id)}
+                      onRefreshAiSecurity={loadAiSecurityFleet}
                     />
                   </Col>
                   {widget.id === "w-recent-models" && (
@@ -998,16 +1106,6 @@ export function DashboardPage({ user_id }) {
                   )}
                   </React.Fragment>
                 ))}
-                <Col xs={24} lg={24}>
-                  <AiSecurityFleetCard
-                    data={aiSecurityFleet}
-                    loading={aiSecurityLoading}
-                    error={aiSecurityError}
-                    timeRange={aiSecurityTimeRange}
-                    onTimeRangeChange={setAiSecurityTimeRange}
-                    onRefresh={() => loadAiSecurityFleet(aiSecurityTimeRange)}
-                  />
-                </Col>
               </Row>
             )}
 

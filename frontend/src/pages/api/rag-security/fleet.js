@@ -1,7 +1,15 @@
 import { forwardRagSecurityRequest } from "@/utils/ragSecurityProxy";
 
+const DERIVED_FLEET_URL = process.env.RAG_SECURITY_BACKEND_URL
+  ? process.env.RAG_SECURITY_BACKEND_URL.replace(
+      /\/rag-security\/analyze\/?$/,
+      "/rag-security/analyze-fleet"
+    )
+  : null;
+
 const FLEET_BACKEND_URL =
   process.env.RAG_SECURITY_FLEET_BACKEND_URL ||
+  DERIVED_FLEET_URL ||
   "https://127.0.0.1:5078/rag-security/analyze-fleet";
 
 export default async function handler(req, res) {

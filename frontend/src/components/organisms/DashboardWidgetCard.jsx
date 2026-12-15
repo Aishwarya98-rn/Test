@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from "react";
 import {
+  Alert,
   Button,
   Card,
   Dropdown,
@@ -7,6 +8,7 @@ import {
   Popconfirm,
   Segmented,
   Space,
+  Spin,
   Tooltip,
   Typography,
   message,
@@ -22,6 +24,7 @@ import {
   FileTextOutlined,
   FullscreenOutlined,
   PlayCircleOutlined,
+  ReloadOutlined,
   SettingOutlined,
   TableOutlined,
 } from "@ant-design/icons";
@@ -49,6 +52,7 @@ export function DashboardWidgetCard({
   onMoveRight,
   onConfigure,
   onRemove,
+  onRefreshAiSecurity,
 }) {
   const { isDark } = useKortexTheme();
   const navigate = useNavigate();
@@ -178,6 +182,17 @@ export function DashboardWidgetCard({
         />
       )}
 
+      {widget?.sourceId === "ai_security" && onRefreshAiSecurity && (
+        <Tooltip title="Refresh AI Security scan">
+          <Button
+            size="small"
+            type="text"
+            icon={<ReloadOutlined spin={Boolean(liveData?.aiSecurityLoading)} />}
+            onClick={onRefreshAiSecurity}
+          />
+        </Tooltip>
+      )}
+
       {!isPureTable && viewMode === "visual" && (
         <Tooltip title="Replay animation">
           <Button
@@ -242,12 +257,32 @@ export function DashboardWidgetCard({
         }}
       >
         <div ref={containerRef} key={animKey}>
-          <DynamicWidgetRenderer
-            widget={widget}
-            dataset={dataset}
-            viewMode={viewMode}
-            height={196}
-          />
+          {widget?.sourceId === "ai_security" && liveData?.aiSecurityLoading && !hasRows ? (
+            <div style={{ height: 196, display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <Spin tip="Scanning RAG pipelines..." />
+            </div>
+          ) : widget?.sourceId === "ai_security" && liveData?.aiSecurityError && !hasRows ? (
+            <Alert
+              type="warning"
+              showIcon
+              message="Unable to load AI Security data"
+              description={liveData.aiSecurityError}
+              action={
+                onRefreshAiSecurity ? (
+                  <Button size="small" onClick={onRefreshAiSecurity}>
+                    Retry
+                  </Button>
+                ) : null
+              }
+            />
+          ) : (
+            <DynamicWidgetRenderer
+              widget={widget}
+              dataset={dataset}
+              viewMode={viewMode}
+              height={196}
+            />
+          )}
         </div>
       </Card>
 
