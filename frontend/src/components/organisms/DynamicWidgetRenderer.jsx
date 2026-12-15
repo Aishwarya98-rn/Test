@@ -251,7 +251,7 @@ export function DynamicWidgetRenderer({
           </div>
         )}
         <Table
-          rowKey={(r, i) => r?.key || `${r?.[categoryKey] ?? "row"}-${i}`}
+          rowKey={(r, i) => r?._rowKey || r?.key || `${r?.[categoryKey] ?? "row"}-${i}`}
           size="small"
           pagination={filteredTableRows.length > 5 ? { pageSize: 5, size: "small" } : false}
           scroll={filteredTableRows.length > 5 ? { x: "max-content", y: height - 34 } : { x: "max-content" }}
@@ -434,14 +434,14 @@ export function DynamicWidgetRenderer({
 
     if (dataset?.fleetSummary && Array.isArray(dataset?.kpiStats) && dataset.kpiStats.length > 0) {
       return (
-        <Row gutter={[16, 12]} align="middle">
-          <Col xs={24} md={10}>
+        <Row gutter={[12, 12]} align="middle">
+          <Col xs={24} md={12}>
             {pieChartNode}
           </Col>
-          <Col xs={24} md={14}>
-            <Row gutter={[10, 10]}>
+          <Col xs={24} md={12}>
+            <Row gutter={[8, 8]}>
               {dataset.kpiStats.map((stat) => (
-                <Col xs={24} sm={8} key={stat.label}>
+                <Col xs={24} key={stat.label}>
                   <MetricStatCard
                     label={stat.label}
                     value={stat.value}

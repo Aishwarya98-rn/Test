@@ -823,3 +823,146 @@ def analyze_rag_fleet_rows(
         },
         "pipelines": pipelines,
     }
+
+
+def collect_rag_flagged_queries_report(
+    pipeline_entries,
+    query_rows,
+    analysis_limit=RAG_QUERY_ANALYSIS_LIMIT,
+    time_range="all",
+    reference_time=None,
+    scope="user",
+):
+    """Build full flagged/blocked query report rows enriched with safe pipeline metadata."""
+    normalized_time_range = time_range if time_range in VALID_TIME_RANGES else "all"
+    now_local = reference_time or datetime.now().astimezone()
+    include_user_id = scope == "all"
+
+    normalized_entries = []
+    details_by_key = {}
+    owners_by_name = {}
+    for entry in pipeline_entries or ():
+        if isinstance(entry, dict):
+            raw_name = entry.get("pipeline_name") or entry.get("pipeline") or ""
+            raw_owner = entry.get("owner_user_id") or entry.get("user_id") or entry.get("userid")
+            llmodel = entry.get("llmodel")
+            model_name = entry.get("model_name")
+            file_path = entry.get("file_path")
+        else:
+            raw_name, raw_owner = entry[0], entry[1]
+            llmodel = entry[2] if len(entry) > 2 else None
+            model_name = entry[3] if len(entry) > 3 else None
+            file_path = entry[4] if len(entry) > 4 else None
+
+        name = str(raw_name or "").strip()
+        if not name or raw_owner is None:
+            continue
+        try:
+            owner_id = int(float(raw_owner))
+        except (TypeError, ValueError):
+            continue
+        if owner_id <= 0:
+            continue
+
+        key = (owner_id, name)
+        if key in details_by_key:
+            continue
+        details_by_key[key] = {
+            "pipeline": name,
+            "owner_user_id": owner_id,
+            "llmodel": str(llmodel).strip() if llmodel else "",
+            "model_name": str(model_name).strip() if model_name else "",
+            "file_path": str(file_path).strip() if file_path else "",
+        }
+        normalized_entries.append(key)
+        owners_by_name.setdefault(name, []).append(owner_id)
+
+    rows_by_key = {key: [] for key in normalized_entries}
+    for row in query_rows or ():
+        row_pipeline = str(getattr(row, "rag_pipeline", "") or "").strip()
+        if not row_pipeline:
+            continue
+        owners = owners_by_name.get(row_pipeline)
+        if not owners:
+            continue
+
+        row_user_raw = getattr(row, "user_id", None)
+        try:
+            row_user_id = int(float(row_user_raw)) if row_user_raw is not None else None
+        except (TypeError, ValueError):
+            row_user_id = None
+
+        if include_user_id and len(owners) == 1:
+            target_key = (owners[0], row_pipeline)
+        elif row_user_id is not None and (row_user_id, row_pipeline) in rows_by_key:
+            target_key = (row_user_id, row_pipeline)
+        else:
+            continue
+        rows_by_key[target_key].append(row)
+
+    summary_rows = []
+    flagged_queries = []
+    for owner_id, pipeline_name in normalized_entries:
+        meta = details_by_key[(owner_id, pipeline_name)]
+        analysis = analyze_rag_query_rows(
+            rows_by_key.get((owner_id, pipeline_name), []),
+            pipeline_name,
+            analysis_limit=analysis_limit,
+            display_limit=analysis_limit,
+            time_range=normalized_time_range,
+            reference_time=now_local,
+            include_user_id=True,
+        )
+        raw_risk = analysis.get("risk_level")
+        risk_level = raw_risk if raw_risk in ("HIGH", "MEDIUM", "LOW") else "LOW"
+        summary_rows.append(
+            {
+                "Pipeline name": pipeline_name,
+                "Risk": risk_level,
+                "Score": analysis["score"],
+                "Queries": analysis["total_queries"],
+                "Flagged": analysis["flagged_queries"],
+                "Blocked": analysis["blocked_queries"],
+            }
+        )
+
+        for event in analysis.get("events") or []:
+            if event.get("status") not in ("FLAGGED", "BLOCKED"):
+                continue
+            flagged_queries.append(
+                {
+                    "pipeline": pipeline_name,
+                    "owner_user_id": owner_id,
+                    "llmodel": meta["llmodel"],
+                    "model_name": meta["model_name"],
+                    "file_path": meta["file_path"],
+                    "query_user_id": event.get("user_id"),
+                    "question": event.get("question", ""),
+                    "findings": event.get("findings") or [],
+                    "severity": event.get("severity", "info"),
+                    "status": event.get("status"),
+                    "blocked_by_guardrail": bool(event.get("blocked_by_guardrail")),
+                    "guardrail_reason": event.get("guardrail_reason") or "",
+                    "model_used": event.get("model_used") or "",
+                    "timestamp": event.get("timestamp") or "",
+                }
+            )
+
+    summary_rows.sort(
+        key=lambda item: (
+            _FLEET_RISK_ORDER.get(item["Risk"], 2),
+            item["Score"] if item["Score"] is not None else 101,
+            -item["Flagged"],
+            item["Pipeline name"].lower(),
+        )
+    )
+    flagged_queries.sort(key=lambda item: item.get("timestamp") or "", reverse=True)
+
+    return {
+        "scope": scope,
+        "time_range": normalized_time_range,
+        "generated_at": now_local.isoformat(),
+        "total_flagged": len(flagged_queries),
+        "summary_rows": summary_rows,
+        "flagged_queries": flagged_queries,
+    }

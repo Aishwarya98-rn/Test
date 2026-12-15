@@ -40,6 +40,7 @@ import {
 } from "@ant-design/icons";
 import { PageHeroBanner } from "../components/molecules/PageHeroBanner";
 import { MetricStatCard } from "../components/molecules/MetricStatCard";
+import { useSearchParams } from "../utils/navigation";
 import { useKortexTheme } from "../theme/ThemeContext";
 import { getSemanticChartPalette } from "../theme/chartPalette";
 import { API_ENDPOINTS } from "../api/endpoints";
@@ -418,7 +419,18 @@ export default function AiSecurityPage() {
   const { isDark } = useKortexTheme();
   const { token: designToken } = antTheme.useToken();
   const chartPalette = getSemanticChartPalette(isDark);
-  const [activeTab, setActiveTab] = useState("document");
+  const [searchParams] = useSearchParams();
+  const requestedTab = searchParams.get("tab");
+  const validTab = ["document", "rag", "rag-test"].includes(requestedTab)
+    ? requestedTab
+    : "document";
+  const [activeTab, setActiveTab] = useState(validTab);
+
+  useEffect(() => {
+    if (["document", "rag", "rag-test"].includes(requestedTab)) {
+      setActiveTab(requestedTab);
+    }
+  }, [requestedTab]);
   const [uploadedFiles, setUploadedFiles] = useState([]);
   const [isDownloadingReport, setIsDownloadingReport] = useState(false);
   const [scanResults, setScanResults] = useState(null);

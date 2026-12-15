@@ -131,12 +131,12 @@ export const WIDGET_DATA_SOURCES = {
     categoryLabel: "Pipeline",
     supportedViews: ["pie", "kpi", "table", "bar"],
     defaultView: "pie",
-    defaultParams: ["Score", "Flagged", "Queries"],
+    defaultParams: ["Score", "Queries", "Flagged", "Blocked"],
     params: [
-      { key: "Score", label: "AI Security Score (%)" },
-      { key: "Flagged", label: "Flagged Queries" },
-      { key: "Blocked", label: "Blocked by Guardrails" },
-      { key: "Queries", label: "Queries Analyzed" },
+      { key: "Score", label: "Score (%)" },
+      { key: "Queries", label: "Queries" },
+      { key: "Flagged", label: "Flagged" },
+      { key: "Blocked", label: "Blocked" },
     ],
   },
 };
@@ -189,10 +189,10 @@ export function createDefaultDashboard() {
         title: "AI Security",
         sourceId: "ai_security",
         chartType: "pie",
-        span: 24,
+        span: 12,
         config: {
           selectedItems: [],
-          selectedParams: ["Score", "Flagged", "Queries"],
+          selectedParams: ["Score", "Queries", "Flagged", "Blocked"],
           timeWindow: "all",
         },
       },
@@ -551,8 +551,9 @@ export function buildWidgetDataset(widget, liveData) {
           ? pipelines.filter((p) => selectedItems.includes(p.displayName))
           : pipelines;
       const activeParams =
-        selectedParams.length > 0 ? selectedParams : ["Score", "Flagged", "Queries"];
-      const isAdminScope = aiSecurityFleet?.scope === "all";
+        selectedParams.length > 0
+          ? selectedParams
+          : ["Score", "Queries", "Flagged", "Blocked"];
 
       const riskCounts = { HIGH: 0, MEDIUM: 0, LOW: 0 };
       const assessedScores = [];
@@ -586,21 +587,17 @@ export function buildWidgetDataset(widget, liveData) {
 
       const rows = ordered.map((p) => {
         const row = {
-          key: p.key || `${p.owner_user_id}:${p.pipeline}`,
-          name: p.displayName,
+          "Pipeline name": p.displayName,
           Risk: p.risk_level,
           Score: p.score,
+          Queries: Number(p.total_queries) || 0,
           Flagged: Number(p.flagged_queries) || 0,
           Blocked: Number(p.blocked_queries) || 0,
-          Queries: Number(p.total_queries) || 0,
-          PromptSecurity: p.control_scores?.prompt_security ?? null,
-          RetrievalSecurity: p.control_scores?.retrieval_security ?? null,
-          DataProtection: p.control_scores?.data_protection ?? null,
-          ModelSecurity: p.control_scores?.model_security ?? null,
         };
-        if (isAdminScope) {
-          row.Owner = p.owner_user_id != null ? `User ${p.owner_user_id}` : "-";
-        }
+        Object.defineProperty(row, "_rowKey", {
+          value: p.key || `${p.owner_user_id}:${p.pipeline}`,
+          enumerable: false,
+        });
         return row;
       });
 
@@ -611,18 +608,17 @@ export function buildWidgetDataset(widget, liveData) {
       ].filter((slice) => slice.value > 0);
 
       const columns = [
-        { title: "Pipeline", dataIndex: "name", key: "name" },
-        ...(isAdminScope ? [{ title: "Owner", dataIndex: "Owner", key: "Owner" }] : []),
+        { title: "Pipeline name", dataIndex: "Pipeline name", key: "Pipeline name" },
         { title: "Risk", dataIndex: "Risk", key: "Risk" },
         ...activeParams.map((p) => ({
-          title: p === "Score" ? "AI Score (%)" : p,
+          title: p,
           dataIndex: p,
           key: p,
         })),
       ];
 
       return {
-        categoryKey: "name",
+        categoryKey: "Pipeline name",
         categoryLabel: "Pipeline",
         seriesKeys: activeParams,
         rows,
@@ -640,22 +636,19 @@ export function buildWidgetDataset(widget, liveData) {
         },
         kpiStats: [
           {
-            label: "Avg AI Security Score",
+            label: "Security Score",
             value: avgScore === "—" ? "—" : `${avgScore}%`,
             color: "#059669",
-            helper: `${assessedScores.length} of ${filtered.length} with queries`,
           },
           {
             label: "High / Medium / Low Risk",
             value: `${riskCounts.HIGH} / ${riskCounts.MEDIUM} / ${riskCounts.LOW}`,
             color: "#DC2626",
-            helper: `${filtered.length} monitored pipelines`,
           },
           {
             label: "Flagged / Total Queries",
             value: `${totalFlagged.toLocaleString()} / ${totalQueries.toLocaleString()}`,
             color: "#D97706",
-            helper: `${totalBlocked.toLocaleString()} blocked by guardrails`,
           },
         ],
       };

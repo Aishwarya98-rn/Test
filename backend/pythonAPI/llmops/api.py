@@ -38,6 +38,7 @@ from security.rag_observability import (
     VALID_TIME_RANGES,
     analyze_rag_fleet_rows,
     analyze_rag_query_rows,
+    collect_rag_flagged_queries_report,
     normalize_rag_query,
 )
 from security.security_report import generate_security_report
@@ -435,6 +436,7 @@ def log_audit(api_endpoint, http_method, user_id, client_ip, status_code):
         "/rag-security-tests/evaluate": "EXECUTE",
         "/rag-security/analyze": "READ",
         "/rag-security/analyze-fleet": "READ",
+        "/rag-security/flagged-report": "READ",
         "/finetune_document": "EXECUTE",
         "/finetuning": "EXECUTE",
         "/get_baseline": "READ",
@@ -10061,9 +10063,8 @@ def analyze_rag_query_security():
                 error_logger.exception("Failed to close the Cassandra cluster.")
 
 
-@app.route("/rag-security/analyze-fleet", methods=["POST"])
-def analyze_rag_fleet_security():
-    """Analyze AI security posture across all accessible RAG pipelines in one session."""
+def _run_rag_fleet_query(builder, include_pipeline_metadata=False):
+    """Validate scope/time_range, fetch fleet pipelines & queries in one session, and build response."""
     data = request.get_json(silent=True)
     if data is None:
         data = {}
@@ -10103,9 +10104,14 @@ def analyze_rag_fleet_security():
             return jsonify({"error": "Cassandra is unavailable."}), 503
         session, cluster = connection_result
 
+        select_cols = (
+            "userid, pipelinename, llmodel, model_name, file_path"
+            if include_pipeline_metadata
+            else "userid, pipelinename"
+        )
         if effective_scope == "all":
             pipeline_rows = session.execute(
-                "SELECT userid, pipelinename FROM rag_function_details"
+                f"SELECT {select_cols} FROM rag_function_details"
             )
             query_rows = session.execute(
                 """
@@ -10115,7 +10121,7 @@ def analyze_rag_fleet_security():
             )
         else:
             pipeline_stmt = session.prepare(
-                "SELECT userid, pipelinename FROM rag_function_details WHERE userid=? ALLOW FILTERING"
+                f"SELECT {select_cols} FROM rag_function_details WHERE userid=? ALLOW FILTERING"
             )
             pipeline_rows = session.execute(pipeline_stmt, (user_id,))
             query_rows = session.execute(
@@ -10128,24 +10134,36 @@ def analyze_rag_fleet_security():
                 (user_id,),
             )
 
-        pipeline_entries = [
-            (
-                getattr(row, "pipelinename", None),
-                getattr(row, "userid", None),
-            )
-            for row in pipeline_rows
-        ]
+        if include_pipeline_metadata:
+            pipeline_entries = [
+                {
+                    "pipeline_name": getattr(row, "pipelinename", None),
+                    "owner_user_id": getattr(row, "userid", None),
+                    "llmodel": getattr(row, "llmodel", None),
+                    "model_name": getattr(row, "model_name", None),
+                    "file_path": getattr(row, "file_path", None),
+                }
+                for row in pipeline_rows
+            ]
+        else:
+            pipeline_entries = [
+                (
+                    getattr(row, "pipelinename", None),
+                    getattr(row, "userid", None),
+                )
+                for row in pipeline_rows
+            ]
 
-        fleet_summary = analyze_rag_fleet_rows(
+        payload = builder(
             pipeline_entries,
             query_rows,
             time_range=time_range,
             scope=effective_scope,
         )
-        fleet_summary["can_view_all_users"] = can_read_admin_data
-        return jsonify(fleet_summary), 200
+        payload["can_view_all_users"] = can_read_admin_data
+        return jsonify(payload), 200
     except Exception:
-        error_logger.exception("Unable to analyze RAG fleet security.")
+        error_logger.exception("Unable to run RAG fleet security query.")
         return jsonify({"error": "RAG fleet security analysis is unavailable."}), 503
     finally:
         if session is not None:
@@ -10158,6 +10176,21 @@ def analyze_rag_fleet_security():
                 cluster.shutdown()
             except Exception:
                 error_logger.exception("Failed to close the Cassandra cluster.")
+
+
+@app.route("/rag-security/analyze-fleet", methods=["POST"])
+def analyze_rag_fleet_security():
+    """Analyze AI security posture across all accessible RAG pipelines in one session."""
+    return _run_rag_fleet_query(analyze_rag_fleet_rows, include_pipeline_metadata=False)
+
+
+@app.route("/rag-security/flagged-report", methods=["POST"])
+def rag_security_flagged_report():
+    """Return all flagged/blocked queries enriched with pipeline configuration metadata."""
+    return _run_rag_fleet_query(
+        collect_rag_flagged_queries_report,
+        include_pipeline_metadata=True,
+    )
 
 
 
