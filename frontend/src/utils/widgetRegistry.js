@@ -601,9 +601,9 @@ export function buildWidgetDataset(widget, liveData) {
         return row;
       });
 
-      const exportRows = rows.filter(
-        (row) => typeof row.Score === "number" && Number.isFinite(row.Score)
-      );
+      const exportRows = rows
+        .filter((row) => typeof row.Score === "number" && Number.isFinite(row.Score))
+        .map(({ Blocked, ...rest }) => rest);
 
       const pieRows = [
         { name: "High Risk", value: riskCounts.HIGH, color: "#DC2626" },

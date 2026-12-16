@@ -923,12 +923,11 @@ def collect_rag_flagged_queries_report(
                     "Score": analysis["score"],
                     "Queries": analysis["total_queries"],
                     "Flagged": analysis["flagged_queries"],
-                    "Blocked": analysis["blocked_queries"],
                 }
             )
 
         for event in analysis.get("events") or []:
-            if event.get("status") not in ("FLAGGED", "BLOCKED"):
+            if event.get("status") != "FLAGGED":
                 continue
             flagged_queries.append(
                 {

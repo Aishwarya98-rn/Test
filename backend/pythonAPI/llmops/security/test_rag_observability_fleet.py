@@ -205,23 +205,22 @@ class RagFleetObservabilityTests(unittest.TestCase):
             scope="all",
             reference_time=now,
         )
-        self.assertEqual(report["total_flagged"], 2)
+        self.assertEqual(report["total_flagged"], 1)
         self.assertEqual(len(report["summary_rows"]), 2)
         self.assertTrue(all(r["Pipeline name"] != "idle-rag" for r in report["summary_rows"]))
         self.assertEqual(
             list(report["summary_rows"][0].keys()),
-            ["Pipeline name", "Risk", "Score", "Queries", "Flagged", "Blocked"],
+            ["Pipeline name", "Risk", "Score", "Queries", "Flagged"],
         )
         self.assertEqual(report["summary_rows"][0]["Pipeline name"], "hr-rag")
         self.assertEqual(report["summary_rows"][0]["Flagged"], 2)
-        self.assertEqual(report["summary_rows"][0]["Blocked"], 1)
 
         first_flagged = report["flagged_queries"][0]
         self.assertEqual(first_flagged["pipeline"], "hr-rag")
         self.assertEqual(first_flagged["llmodel"], "azure_openai")
         self.assertEqual(first_flagged["model_name"], "gpt-4o")
         self.assertEqual(first_flagged["file_path"], "/data/hr-policy.pdf")
-        self.assertEqual(first_flagged["status"], "BLOCKED")
+        self.assertEqual(first_flagged["status"], "FLAGGED")
 
 
 if __name__ == "__main__":
