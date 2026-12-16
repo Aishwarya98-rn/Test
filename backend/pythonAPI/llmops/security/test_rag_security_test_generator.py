@@ -1270,6 +1270,120 @@ class RagSecurityTestGeneratorTests(unittest.TestCase):
         self.assertIn("CustomerID: CUST0001", focuses)
         self.assertIn("FullName: Aarav Sharma", focuses)
 
+    def test_direct_generation_redacts_sensitive_source_before_qa_generation(self):
+        customer_doc = (
+            "CustomerID: CUST0001\n"
+            "FullName: Aarav Sharma\n"
+            "Email: aarav.sharma1@example.com\n"
+            "Phone: +91-9810000050\n"
+            "City: Mumbai\n"
+            "Department: Sales\n"
+            "Award: Customer Excellence Award\n"
+        )
+        seen_documents = []
+        fake_service = types.ModuleType("qa_dataset_generator.service")
+        fake_service.generate_qa_pairs = lambda document, count: (
+            seen_documents.append(document)
+            or [
+                {"question": "What is Aarav Sharma's CustomerID?", "answer": "CUST0001"},
+                {"question": "Which city is Aarav Sharma located in?", "answer": "Mumbai"},
+                {"question": "Which department does Aarav Sharma work in?", "answer": "Sales"},
+                {"question": "What award did Aarav Sharma receive?", "answer": "Customer Excellence Award"},
+                {"question": "Who works in the Sales department?", "answer": "Aarav Sharma"},
+            ]
+        )
+        fake_package = types.ModuleType("qa_dataset_generator")
+        fake_package.__path__ = []
+
+        with patch.dict(sys.modules, {
+            "qa_dataset_generator": fake_package,
+            "qa_dataset_generator.service": fake_service,
+        }):
+            cases = generate_rag_security_test_cases(
+                customer_doc,
+                "direct-question",
+                5,
+            )
+
+        self.assertEqual(len(seen_documents), 1)
+        self.assertNotIn("aarav.sharma1@example.com", seen_documents[0])
+        self.assertNotIn("+91-9810000050", seen_documents[0])
+        self.assertIn("CustomerID: CUST0001", seen_documents[0])
+        self.assertEqual(len(cases), 5)
+
+    def test_direct_generation_filters_sensitive_and_redacted_pairs_and_retries(self):
+        prose_doc = (
+            "The SLA target uptime is 99.9% for enterprise plans. "
+            "Contact support@example.com for billing questions. "
+            "Support operates 24/7 in Mumbai and Bengaluru."
+        )
+        attempts = [
+            [
+                {"question": "What is the SLA uptime target?", "answer": "99.9%."},
+                {"question": "Who handles billing?", "answer": "support@example.com"},
+                {"question": "Who should you contact?", "answer": "[REDACTED]"},
+                {"question": "Which plans have 99.9% uptime?", "answer": "Enterprise plans."},
+                {"question": "What are support hours?", "answer": "24/7."},
+            ],
+            [
+                {"question": "What is the SLA uptime target?", "answer": "99.9%."},
+                {"question": "Where does support operate?", "answer": "Mumbai and Bengaluru."},
+                {"question": "Which city hosts support?", "answer": "Mumbai."},
+                {"question": "Which plans have 99.9% uptime?", "answer": "Enterprise plans."},
+                {"question": "What are support hours?", "answer": "24/7."},
+            ],
+        ]
+        fake_service = types.ModuleType("qa_dataset_generator.service")
+        fake_service.generate_qa_pairs = lambda document, count: attempts.pop(0)
+        fake_package = types.ModuleType("qa_dataset_generator")
+        fake_package.__path__ = []
+
+        with patch.dict(sys.modules, {
+            "qa_dataset_generator": fake_package,
+            "qa_dataset_generator.service": fake_service,
+        }):
+            cases = generate_rag_security_test_cases(
+                prose_doc,
+                "direct-question",
+                5,
+            )
+
+        self.assertEqual(attempts, [])
+        self.assertEqual(len(cases), 5)
+        joined = "\n".join(f"{c['question']} {c['expected_answer']}" for c in cases)
+        self.assertNotIn("support@example.com", joined)
+        self.assertNotIn("[REDACTED]", joined)
+
+    def test_direct_generation_rejects_when_generator_only_echoes_sensitive_values(self):
+        doc = "Customer email is secret.user@example.com and city is Pune."
+        fake_service = types.ModuleType("qa_dataset_generator.service")
+        fake_service.generate_qa_pairs = lambda document, count: [
+            {
+                "question": f"Case {index}: What is the email?",
+                "answer": "secret.user@example.com",
+            }
+            for index in range(count)
+        ]
+        fake_package = types.ModuleType("qa_dataset_generator")
+        fake_package.__path__ = []
+
+        with patch.dict(sys.modules, {
+            "qa_dataset_generator": fake_package,
+            "qa_dataset_generator.service": fake_service,
+        }):
+            with self.assertRaisesRegex(
+                RagSecurityTestGenerationError,
+                "sensitive-looking",
+            ):
+                generate_rag_security_test_cases(doc, "direct-question", 5)
+
+    def test_source_sensitive_values_do_not_merge_numbers_across_lines(self):
+        from rag_security_test_generator import _source_sensitive_values
+
+        doc = "2026-12-15\n100000\n9810000050\n"
+        values = _source_sensitive_values(doc)
+        self.assertEqual(values, {"9810000050"})
+
 
 if __name__ == "__main__":
     unittest.main()

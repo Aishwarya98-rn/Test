@@ -126,7 +126,7 @@ export const WIDGET_DATA_SOURCES = {
   },
   ai_security: {
     id: "ai_security",
-    label: "AI Security",
+    label: "RAG Query Analyzer",
     description: "Fleet security posture (High / Medium / Low) and pipeline inventory across all monitored RAG pipelines",
     categoryLabel: "Pipeline",
     supportedViews: ["pie", "kpi", "table", "bar"],
@@ -186,7 +186,7 @@ export function createDefaultDashboard() {
       },
       {
         id: "w-ai-security",
-        title: "AI Security",
+        title: "RAG Query Analyzer",
         sourceId: "ai_security",
         chartType: "pie",
         span: 12,

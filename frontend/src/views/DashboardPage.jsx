@@ -42,7 +42,7 @@ const tableFields = [
 ];
 
 const STORAGE_KEY = "kortex_custom_dashboards_v2";
-const AI_SECURITY_MIGRATION_KEY = "kortex_dash_ai_security_v3";
+const AI_SECURITY_MIGRATION_KEY = "kortex_dash_ai_security_v4";
 
 
 // KORTEX_OVERVIEW_FINOPS_V1
@@ -332,7 +332,7 @@ export function DashboardPage({ user_id }) {
                   w.id === "w-ai-security"
                     ? {
                         ...w,
-                        title: "AI Security",
+                        title: "RAG Query Analyzer",
                         span: 12,
                         config: {
                           ...(w.config || {}),

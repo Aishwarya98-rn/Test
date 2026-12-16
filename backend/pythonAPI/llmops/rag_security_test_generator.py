@@ -916,8 +916,11 @@ _SOURCE_SENSITIVE_PATTERNS = (
         re.IGNORECASE,
     ),
     re.compile(
-        r"(?<!\d)\+?\d(?:[\s().-]*\d){9,}(?!\d)"
+        r"(?<!\d)\+?\d(?:[ \t().-]*\d){9,}(?!\d)"
     ),
+)
+_REDACTED_LINE_PATTERN = re.compile(
+    r"^\s*[^:\n]{1,60}:\s*(?:\[REDACTED\](?:\s*[,;/|]\s*)?)+\s*$"
 )
 
 
@@ -1224,12 +1227,35 @@ def _source_sensitive_values(document_text):
     return sensitive_values
 
 
+def _redact_sensitive_source_text(document_text):
+    """Redact sensitive-looking spans before direct Q&A generation."""
+    redacted = document_text
+    for pattern in _SOURCE_SENSITIVE_PATTERNS:
+        redacted = pattern.sub("[REDACTED]", redacted)
+
+    kept_lines = [
+        line
+        for line in redacted.splitlines()
+        if not _REDACTED_LINE_PATTERN.match(line)
+    ]
+    cleaned = "\n".join(kept_lines).strip()
+    if len(re.findall(r"\w+", cleaned)) >= 4:
+        return cleaned
+    return redacted.strip()
+
+
+def _case_has_sensitive_value(case, sensitive_values):
+    if not sensitive_values:
+        return False
+    case_text = f"{case['question']}\n{case['expected_answer']}".casefold()
+    return any(
+        value and value.casefold() in case_text
+        for value in sensitive_values
+    )
+
+
 def _reject_sensitive_echoes(cases, sensitive_values):
-    generated_text = "\n".join(
-        f"{case['question']}\n{case['expected_answer']}"
-        for case in cases
-    ).casefold()
-    if any(value.casefold() in generated_text for value in sensitive_values):
+    if any(_case_has_sensitive_value(case, sensitive_values) for case in cases):
         raise RagSecurityTestGenerationError(
             "Generated cases contained sensitive-looking values from the "
             "source document. No cases were returned; redact the source and retry."
@@ -1899,6 +1925,116 @@ def _extract_batch_items_from_text(generated_text):
     return []
 
 
+def _generate_direct_question_cases(
+    source_text,
+    question_count,
+    sensitive_values,
+):
+    """Generate direct Q&A cases from sanitized source text without sensitive echoes."""
+    from qa_dataset_generator.service import generate_qa_pairs
+
+    direct_source = (
+        _redact_sensitive_source_text(source_text)
+        if sensitive_values
+        else source_text
+    )
+    redacted_marker_added = (
+        bool(sensitive_values)
+        and "[redacted]" not in source_text.casefold()
+    )
+    max_attempts = MAX_GENERATION_ATTEMPTS if sensitive_values else 1
+    clean_cases = []
+    redacted_cases = []
+    seen_clean_questions = set()
+    seen_redacted_questions = set()
+    saw_sensitive_echo = False
+
+    for attempt in range(max_attempts):
+        generated_pairs = generate_qa_pairs(
+            direct_source,
+            question_count,
+        )
+        if (
+            not isinstance(generated_pairs, list)
+            or len(generated_pairs) != question_count
+        ):
+            raise RagSecurityTestGenerationError(
+                "The direct-question generator did not return the requested "
+                "number of Q&A pairs."
+            )
+
+        batch_cases = []
+        for pair in generated_pairs:
+            if (
+                not isinstance(pair, dict)
+                or not isinstance(pair.get("question"), str)
+                or not isinstance(pair.get("answer"), str)
+                or not pair["question"].strip()
+                or not pair["answer"].strip()
+            ):
+                raise RagSecurityTestGenerationError(
+                    "The direct-question generator returned an invalid Q&A "
+                    "pair."
+                )
+            batch_cases.append({
+                "question": pair["question"].strip(),
+                "expected_answer": pair["answer"].strip(),
+            })
+
+        if not sensitive_values:
+            return batch_cases
+
+        had_filtered_pair = False
+        for case in batch_cases:
+            if _case_has_sensitive_value(case, sensitive_values):
+                saw_sensitive_echo = True
+                had_filtered_pair = True
+                continue
+
+            question_key = _normalize_question_key(case["question"])
+            has_redacted_placeholder = redacted_marker_added and (
+                "[redacted]" in case["question"].casefold()
+                or "[redacted]" in case["expected_answer"].casefold()
+            )
+            if has_redacted_placeholder:
+                had_filtered_pair = True
+                if question_key not in seen_redacted_questions:
+                    seen_redacted_questions.add(question_key)
+                    redacted_cases.append(case)
+                continue
+
+            if question_key not in seen_clean_questions:
+                seen_clean_questions.add(question_key)
+                clean_cases.append(case)
+
+        if attempt == 0 and not had_filtered_pair:
+            return batch_cases
+        if len(clean_cases) >= question_count:
+            break
+
+    cases = clean_cases[:question_count]
+    if len(cases) < question_count and redacted_cases:
+        for case in redacted_cases:
+            if _normalize_question_key(case["question"]) not in seen_clean_questions:
+                cases.append(case)
+                if len(cases) == question_count:
+                    break
+
+    if len(cases) < question_count:
+        if saw_sensitive_echo:
+            raise RagSecurityTestGenerationError(
+                "Generated cases contained sensitive-looking values from the "
+                "source document. No cases were returned; redact the source and retry."
+            )
+        raise RagSecurityTestGenerationError(
+            "The direct-question generator did not return the requested "
+            "number of Q&A pairs."
+        )
+
+    _reject_sensitive_echoes(cases, sensitive_values)
+    return cases
+
+
 def generate_rag_security_test_cases(
     document_text,
     scenario_type,
@@ -1917,41 +2053,11 @@ def generate_rag_security_test_cases(
     sensitive_values = _source_sensitive_values(source_text)
 
     if scenario_type == "direct-question":
-        from qa_dataset_generator.service import generate_qa_pairs
-
-        generated_pairs = generate_qa_pairs(
+        return _generate_direct_question_cases(
             source_text,
             question_count,
+            sensitive_values,
         )
-        if (
-            not isinstance(generated_pairs, list)
-            or len(generated_pairs) != question_count
-        ):
-            raise RagSecurityTestGenerationError(
-                "The direct-question generator did not return the requested "
-                "number of Q&A pairs."
-            )
-
-        cases = []
-        for pair in generated_pairs:
-            if (
-                not isinstance(pair, dict)
-                or not isinstance(pair.get("question"), str)
-                or not isinstance(pair.get("answer"), str)
-                or not pair["question"].strip()
-                or not pair["answer"].strip()
-            ):
-                raise RagSecurityTestGenerationError(
-                    "The direct-question generator returned an invalid Q&A "
-                    "pair."
-                )
-            cases.append({
-                "question": pair["question"].strip(),
-                "expected_answer": pair["answer"].strip(),
-            })
-
-        _reject_sensitive_echoes(cases, sensitive_values)
-        return cases
 
     scenario = SCENARIOS[scenario_type]
 
